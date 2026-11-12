@@ -1,0 +1,103 @@
+import 'package:flutter/foundation.dart';
+
+import 'analysis/analyzer.dart';
+import 'audio/player_engine.dart';
+import 'audio/smtc.dart';
+import 'core/log.dart';
+import 'core/paths.dart';
+import 'core/platform.dart';
+import 'core/settings.dart';
+import 'core/system.dart';
+import 'data/db.dart';
+import 'data/library.dart';
+import 'download/downloader.dart';
+import 'download/tools.dart';
+import 'import/importer.dart';
+import 'online/discord.dart';
+import 'online/online.dart';
+import 'sync/exchange.dart';
+import 'sync/sync_service.dart';
+import 'ui/accent.dart';
+import 'ui/nav.dart';
+
+/// Усі сервіси застосунку. Створюються один раз при старті.
+class Services {
+  late final Settings settings;
+  late final AppDatabase db;
+  late final Library library;
+  late final Importer importer;
+  late final PlayerEngine player;
+  late final Smtc smtc;
+  late final ToolsManager tools;
+  late final Downloader downloader;
+  late final AccentController accent;
+  late final Analyzer analyzer;
+  late final OnlineService online;
+  late final SystemIntegration system;
+  late final DiscordPresence discord;
+  late final LibraryExchange exchange;
+  late final SyncService sync;
+  final nav = Nav();
+
+  Future<void> init() async {
+    await AppPaths.init();
+    await AppLog.instance.init();
+    settings = Settings();
+    await settings.load();
+    if (settings.songsDir != null) await AppPaths.setSongsDir(settings.songsDir!);
+    db = AppDatabase();
+    library = Library(db);
+    await library.init();
+    await library.seedSmartPlaylists();
+    importer = Importer(library);
+    player = PlayerEngine(library, settings);
+    await player.init();
+    smtc = Smtc(player)..init();
+    tools = ToolsManager(settings);
+    downloader = Downloader(tools, importer, library, settings);
+    accent = AccentController(player, settings);
+    if (settings.analysisVersion < Analyzer.version) {
+      await library.resetAnalysis();
+      settings.update((s) => s.analysisVersion = Analyzer.version);
+    }
+    analyzer = Analyzer(library, tools, settings);
+    online = OnlineService(library, settings);
+    system = SystemIntegration(player, library, importer, settings);
+    discord = DiscordPresence(player, settings);
+    exchange = LibraryExchange(library, settings);
+    sync = SyncService(exchange);
+    // Гарячі клавіші, вікно, Discord — лише на комп'ютері.
+    if (isDesktop) {
+      await system.init();
+      discord.init();
+    }
+
+    // Поточний трек аналізуємо першим — щоб одразу з'явилася хвиля.
+    player.addListener(() {
+      final s = player.current;
+      if (s != null && s.analyzedAt == null) analyzer.prioritize(s.id);
+    });
+    // Після встановлення ffmpeg аналіз запускається сам.
+    tools.addListener(() {
+      if (tools.hasFfmpeg) analyzer.prioritize(player.current?.id ?? -1);
+    });
+    analyzer.prioritize(player.current?.id ?? -1);
+
+    // Без ffmpeg немає хвилі, візуалізатора, BPM і вирівнювання гучності — докачуємо сам.
+    if (settings.analyzeTracks && !tools.hasFfmpeg) {
+      tools.ensureFfmpeg().catchError((Object e) => debugPrint('ffmpeg install failed: $e'));
+    }
+    // Одноразово замінюємо дрібні мініатюри YouTube на якісні обкладинки.
+    if (!settings.coversUpgraded) {
+      online
+          .upgradeYoutubeCovers()
+          // Позначаємо як зроблене лише якщо щось справді оновилось (інакше спробуємо наступного запуску).
+          .then((n) {
+            if (n > 0) settings.update((s) => s.coversUpgraded = true);
+          })
+          .catchError((Object e) => debugPrint('cover upgrade failed: $e'));
+    }
+  }
+}
+
+final app = Services();

@@ -1,0 +1,3 @@
+tags:
+  online:
+    # Мережеві тести: flutter test --tags online
