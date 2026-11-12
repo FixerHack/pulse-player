@@ -46,6 +46,10 @@ class MainActivity : AudioServiceActivity() {
                     setMulticast(call.arguments as Boolean)
                     result.success(null)
                 }
+                "syncLock" -> {
+                    setSyncLock(call.arguments as Boolean)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -67,7 +71,9 @@ class MainActivity : AudioServiceActivity() {
                 val value = work()
                 main.post { result.success(value) }
             } catch (e: Throwable) {
-                main.post { result.error("native", e.message ?: e.toString(), null) }
+                // Увесь ланцюжок причин: ExceptionInInitializerError сам по собі нічого не каже.
+                val chain = generateSequence(e) { it.cause }.take(5).joinToString(" ← ") { it.toString() }
+                main.post { result.error("native", chain, null) }
             }
         }
     }
@@ -133,6 +139,31 @@ class MainActivity : AudioServiceActivity() {
         } else if (!on) {
             multicast?.release()
             multicast = null
+        }
+    }
+
+    // Під час синхронізації Wi-Fi не має засинати, а екран — гаснути (інакше з'єднання рвуться).
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun setSyncLock(on: Boolean) {
+        if (on) {
+            if (wifiLock == null) {
+                val wifi = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
+                @Suppress("DEPRECATION")
+                wifiLock = wifi.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "pulse-sync")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+            if (wakeLock == null) {
+                val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "pulse:sync")
+                    .apply { setReferenceCounted(false); acquire(60 * 60 * 1000L) }
+            }
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            wifiLock?.release(); wifiLock = null
+            wakeLock?.release(); wakeLock = null
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

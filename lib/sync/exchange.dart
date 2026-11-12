@@ -19,6 +19,15 @@ abstract class FileSource {
   Future<bool> fetchCover(String name, String dest);
 }
 
+/// Джерело остаточно недоступне (зв'язок втрачено) — злиття треба зупинити, а не пропускати решту треків.
+/// Уже отримані треки лишаються; повторна синхронізація продовжить з місця зупинки.
+class TransferAborted implements Exception {
+  const TransferAborted(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
 class MergeStats {
   int added = 0;
   int updated = 0;
@@ -249,6 +258,8 @@ class LibraryExchange {
             if (newer) stats.updated++;
           }
         }
+      } on TransferAborted {
+        rethrow;
       } catch (e) {
         debugPrint('merge track $hash failed: $e');
         stats.failed++;

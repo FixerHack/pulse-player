@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/log.dart';
 import '../core/paths.dart';
 import '../core/platform.dart';
 import 'exchange.dart';
@@ -77,6 +78,7 @@ class SyncService extends ChangeNotifier {
       debugPrint('sync udp: $e');
     }
     if (isAndroid) await _android.invokeMethod('multicastLock', true).catchError((_) => null);
+    await _lock(true);
     addresses = await _localAddresses();
     notifyListeners();
   }
@@ -87,6 +89,7 @@ class SyncService extends ChangeNotifier {
     _udp?.close();
     _udp = null;
     if (isAndroid) await _android.invokeMethod('multicastLock', false).catchError((_) => null);
+    await _lock(false);
     notifyListeners();
   }
 
@@ -135,9 +138,9 @@ class SyncService extends ChangeNotifier {
           _setStatus('Підключився інший пристрій…', null);
           return await _send(res, 200, await ex.buildManifest(device: deviceName));
         case ('GET', 'song') when seg.length == 3 && _songName.hasMatch(seg[2]):
-          return await _sendFile(res, AppPaths.song(seg[2]));
+          return await _sendFile(r, AppPaths.song(seg[2]));
         case ('GET', 'cover') when seg.length == 3 && _coverName.hasMatch(seg[2]):
-          return await _sendFile(res, AppPaths.cover(seg[2])!);
+          return await _sendFile(r, AppPaths.cover(seg[2])!);
         case ('PUT', 'song') when seg.length == 3 && _songName.hasMatch(seg[2]):
           await _receive(r, p.join(_inbox.path, seg[2]));
           return await _send(res, 200, {'ok': true});
@@ -192,12 +195,22 @@ class SyncService extends ChangeNotifier {
     await res.close();
   }
 
-  static Future<void> _sendFile(HttpResponse res, String path) async {
+  /// Віддає файл; підтримує «Range: bytes=N-», щоб клієнт міг докачати обірваний файл.
+  static Future<void> _sendFile(HttpRequest r, String path) async {
+    final res = r.response;
     final f = File(path);
     if (!await f.exists()) return _send(res, 404, {'error': 'no file'});
+    final len = await f.length();
+    final m = RegExp(r'^bytes=(\d+)-$').firstMatch(r.headers.value(HttpHeaders.rangeHeader) ?? '');
+    final start = m == null ? 0 : int.parse(m.group(1)!);
     res.headers.contentType = ContentType.binary;
-    res.headers.contentLength = await f.length();
-    await res.addStream(f.openRead());
+    res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (start > 0 && start < len) {
+      res.statusCode = HttpStatus.partialContent;
+      res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-${len - 1}/$len');
+    }
+    res.headers.contentLength = len - (start < len ? start : 0);
+    await res.addStream(f.openRead(start < len ? start : 0));
     await res.close();
   }
 
@@ -262,7 +275,47 @@ class SyncService extends ChangeNotifier {
 
   // ---------------- Клієнт ----------------
 
-  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  final _client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 15)
+    ..idleTimeout = const Duration(seconds: 10);
+
+  /// Скільки разів поспіль передача не вдалася навіть після повторів.
+  /// Якщо багато — зв'язку немає, і далі кожен трек марно чекатиме тайм-аут.
+  int _consecutiveFailures = 0;
+  static const _maxConsecutiveFailures = 4;
+  static const _retryDelays = [Duration(seconds: 1), Duration(seconds: 3), Duration(seconds: 6), Duration(seconds: 12)];
+
+  /// Виконує мережеву операцію з повторами. Помилки мережі повторюються, решта — ні.
+  Future<T> _withRetry<T>(String what, Future<T> Function() op) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final v = await op();
+        _consecutiveFailures = 0;
+        return v;
+      } on SyncException {
+        rethrow;
+      } catch (e) {
+        final network = e is SocketException || e is HttpException || e is TimeoutException;
+        if (!network) rethrow;
+        if (attempt >= _retryDelays.length) {
+          AppLog.w('sync', '$what: не вдалося після ${attempt + 1} спроб: $e');
+          if (++_consecutiveFailures >= _maxConsecutiveFailures) {
+            throw const TransferAborted(
+              'Зв\'язок з іншим пристроєм втрачено. Тримайте обидва пристрої увімкненими в одній Wi-Fi мережі '
+              'й запустіть синхронізацію ще раз — уже отримані треки повторно не качатимуться.',
+            );
+          }
+          rethrow;
+        }
+        AppLog.i('sync', '$what: спроба ${attempt + 1} не вдалася ($e), повтор…');
+        await Future<void>.delayed(_retryDelays[attempt]);
+      }
+    }
+  }
+
+  Future<void> _lock(bool on) async {
+    if (isAndroid) await _android.invokeMethod('syncLock', on).catchError((_) => null);
+  }
 
   Uri _uri(String host, int port, String path) =>
       Uri(scheme: 'http', host: host, port: port, path: '/pulse/$path');
@@ -282,9 +335,11 @@ class SyncService extends ChangeNotifier {
     if (busy) return;
     busy = true;
     lastResult = null;
+    _consecutiveFailures = 0;
+    await _lock(true);
     try {
       _setStatus('Підключення до «${d.name}»…', null);
-      final remote = await _getJson(d.host, d.port, 'manifest', code);
+      final remote = await _withRetry('manifest', () => _getJson(d.host, d.port, 'manifest', code));
 
       // 1) Забираємо собі все нове з того пристрою.
       final pulled = await ex.merge(
@@ -321,43 +376,57 @@ class SyncService extends ChangeNotifier {
           '${pulled.playlistsAdded + pulled.playlistsUpdated > 0 ? ', плейлистів оновлено: ${pulled.playlistsAdded + pulled.playlistsUpdated}' : ''}';
     } on SyncException catch (e) {
       lastResult = e.message;
+    } on TransferAborted catch (e) {
+      lastResult = e.message;
     } on SocketException {
       lastResult = 'Немає зв\'язку з «${d.name}». Перевірте, що обидва пристрої в одній Wi-Fi мережі.';
     } catch (e) {
       lastResult = 'Помилка синхронізації: $e';
     } finally {
       busy = false;
+      await _lock(serving); // сервер ще працює — блокування лишаємо
       _setStatus(null, null);
     }
   }
 
-  Future<void> _put(RemoteDevice d, String code, String path, String file) async {
+  /// Передача зависла, якщо стільки часу не прийшло жодного байта.
+  static const _stall = Duration(seconds: 20);
+
+  Future<void> _put(RemoteDevice d, String code, String path, String file) => _withRetry(path, () async {
     final req = await _client.putUrl(_uri(d.host, d.port, path));
     req.headers
       ..set('x-pulse-code', code)
       ..contentType = ContentType.binary
       ..contentLength = await File(file).length();
     await req.addStream(File(file).openRead());
-    final res = await req.close();
-    await res.drain<void>();
+    final res = await req.close().timeout(const Duration(seconds: 60));
+    await res.drain<void>().timeout(_stall);
     if (res.statusCode != 200) throw SyncException('Не вдалося відправити файл (${res.statusCode})');
-  }
+  });
 
-  Future<bool> _download(RemoteDevice d, String code, String path, String dest) async {
+  /// Завантажує файл у [dest]; після обриву докачує з місця зупинки (Range).
+  Future<bool> _download(RemoteDevice d, String code, String path, String dest) => _withRetry(path, () async {
+    final tmp = File('$dest.part');
+    final have = await tmp.exists() ? await tmp.length() : 0;
     final req = await _client.getUrl(_uri(d.host, d.port, path));
     req.headers.set('x-pulse-code', code);
-    final res = await req.close();
-    if (res.statusCode != 200) {
+    if (have > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$have-');
+    final res = await req.close().timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200 && res.statusCode != HttpStatus.partialContent) {
       await res.drain<void>();
-      return false;
+      if (res.statusCode == 404) return false;
+      throw SyncException('Помилка ${res.statusCode} при отриманні файлу');
     }
-    final tmp = '$dest.part';
-    final sink = File(tmp).openWrite();
-    await sink.addStream(res);
-    await sink.close();
-    await File(tmp).rename(dest);
+    final append = res.statusCode == HttpStatus.partialContent;
+    final sink = tmp.openWrite(mode: append ? FileMode.append : FileMode.write);
+    try {
+      await sink.addStream(res.timeout(_stall));
+    } finally {
+      await sink.close();
+    }
+    await tmp.rename(dest);
     return true;
-  }
+  });
 
   void _setStatus(String? s, double? prog) {
     status = s;
