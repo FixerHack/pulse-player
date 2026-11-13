@@ -51,8 +51,11 @@ class AppLog extends ChangeNotifier {
     if (await f.exists() && await f.length() > _maxFileBytes) {
       await f.rename(p.join(f.parent.path, 'pulse.old.log'));
     }
-    _sink = File(filePath).openWrite(mode: FileMode.append);
-    _written = await File(filePath).length();
+    // Розмір рахуємо ДО openWrite: файл створюється лише з першим записом,
+    // а length() неіснуючого файлу кидає виняток (перший запуск зависав на заставці).
+    final log = File(filePath);
+    _written = await log.exists() ? await log.length() : 0;
+    _sink = log.openWrite(mode: FileMode.append);
 
     final originalPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {

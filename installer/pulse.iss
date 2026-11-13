@@ -4,7 +4,7 @@
 ; Результат: build\installer\Pulse-Setup-<версія>.exe
 
 #define AppName "Pulse"
-#define AppVersion "0.4.3"
+#define AppVersion "0.4.4"
 #define AppPublisher "Pulse"
 #define AppExe "pulse.exe"
 #define BuildDir "..\build\windows\x64\runner\Release"

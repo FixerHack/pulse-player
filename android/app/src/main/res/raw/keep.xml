@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- audio_service шукає іконку сповіщення за назвою (getIdentifier), тому оптимізатор
+     ресурсів вважає її невикористаною й вирізає — і Android падає з «no valid small icon». -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_pulse,@mipmap/ic_launcher" />
