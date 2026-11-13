@@ -50,6 +50,7 @@ dependencies:
   media_kit_libs_audio: ^1.0.7
   audio_service: ^0.18.19
   permission_handler: ^13.0.2
+  qr: ^4.0.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

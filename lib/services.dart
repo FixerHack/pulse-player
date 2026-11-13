@@ -15,6 +15,9 @@ import 'download/tools.dart';
 import 'import/importer.dart';
 import 'online/discord.dart';
 import 'online/online.dart';
+import 'party/guest_party.dart';
+import 'party/party_engine.dart';
+import 'party/party_set.dart';
 import 'sync/exchange.dart';
 import 'sync/sync_service.dart';
 import 'ui/accent.dart';
@@ -37,21 +40,28 @@ class Services {
   late final DiscordPresence discord;
   late final LibraryExchange exchange;
   late final SyncService sync;
+  late final PartyStore party;
+  late final PartyEngine partyEngine;
+  late final GuestParty guests;
   final nav = Nav();
 
   Future<void> init() async {
     await AppPaths.init();
     await AppLog.instance.init();
+    final sw = Stopwatch()..start();
+    void step(String s) => AppLog.i('init', '$s · ${sw.elapsedMilliseconds} мс');
     settings = Settings();
     await settings.load();
     if (settings.songsDir != null) await AppPaths.setSongsDir(settings.songsDir!);
     db = AppDatabase();
     library = Library(db);
     await library.init();
+    step('бібліотека');
     await library.seedSmartPlaylists();
     importer = Importer(library);
     player = PlayerEngine(library, settings);
     await player.init();
+    step('плеєр');
     smtc = Smtc(player)..init();
     tools = ToolsManager(settings);
     downloader = Downloader(tools, importer, library, settings);
@@ -66,11 +76,19 @@ class Services {
     discord = DiscordPresence(player, settings);
     exchange = LibraryExchange(library, settings);
     sync = SyncService(exchange);
+    party = PartyStore(library);
+    await party.init().catchError((Object e) => AppLog.e('party', 'init: $e'));
+    step('сети й звуки');
+    partyEngine = PartyEngine(party, player);
+    await partyEngine.init();
+    step('рушій сетів');
+    guests = GuestParty(library, player, settings);
     // Гарячі клавіші, вікно, Discord — лише на комп'ютері.
     if (isDesktop) {
       await system.init();
       discord.init();
     }
+    step('системна інтеграція');
 
     // Поточний трек аналізуємо першим — щоб одразу з'явилася хвиля.
     player.addListener(() {

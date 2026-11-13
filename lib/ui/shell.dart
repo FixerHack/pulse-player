@@ -8,6 +8,9 @@ import '../download/downloader.dart';
 import '../import/importer.dart';
 import '../services.dart';
 import 'nav.dart';
+import 'pages/party_editor.dart';
+import 'pages/party_live.dart';
+import 'pages/party_page.dart';
 import 'pages/downloads_page.dart';
 import 'pages/duplicates_page.dart';
 import 'pages/library_pages.dart';
@@ -187,6 +190,9 @@ class _ShellState extends State<Shell> {
     DuplicatesRoute() => const DuplicatesPage(),
     SyncRoute() => const SyncPage(),
     LogRoute() => const LogPage(),
+    PartyRoute() => const PartyPage(),
+    PartySetRoute(:final id) => PartyEditorPage(key: ValueKey('ps$id'), id: id),
+    PartyLiveRoute() => const PartyLivePage(),
   };
 
   @override

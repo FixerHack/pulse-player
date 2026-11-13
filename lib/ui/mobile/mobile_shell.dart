@@ -8,6 +8,9 @@ import '../../import/importer.dart';
 import '../../services.dart';
 import '../dialogs.dart';
 import '../nav.dart';
+import '../pages/party_editor.dart';
+import '../pages/party_live.dart';
+import '../pages/party_page.dart';
 import '../pages/downloads_page.dart';
 import '../pages/duplicates_page.dart';
 import '../pages/library_pages.dart';
@@ -52,6 +55,9 @@ class MobileShell extends StatelessWidget {
     DuplicatesRoute() => const DuplicatesPage(),
     SyncRoute() => const SyncPage(),
     LogRoute() => const LogPage(),
+    PartyRoute() => const PartyPage(),
+    PartySetRoute(:final id) => PartyEditorPage(key: ValueKey('ps$id'), id: id),
+    PartyLiveRoute() => const PartyLivePage(),
   };
 
   @override
@@ -408,6 +414,12 @@ class _LibraryHub extends StatelessWidget {
               () => app.nav.go(const ArtistsRoute()),
             ),
             tile(Icons.insights_rounded, 'Статистика', null, () => app.nav.go(const StatsRoute())),
+            tile(
+              Icons.celebration_rounded,
+              'Party Mode',
+              'Сети, спільна черга для гостей, Soundboard',
+              () => app.nav.go(app.partyEngine.running ? const PartyLiveRoute() : const PartyRoute()),
+            ),
             tile(
               Icons.sync_rounded,
               'Синхронізація й архів',

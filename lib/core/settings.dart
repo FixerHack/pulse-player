@@ -47,6 +47,13 @@ class Settings extends ChangeNotifier {
   // ---- Інтеграції ----
   bool globalHotkeys = true;
   bool discordEnabled = false;
+
+  // Вечірка з гостями (Party Mode).
+  String partyName = 'Вечірка';
+  bool partyHostApproval = false;
+  int partyMaxPerGuest = 3;
+  bool partyNoRepeats = true;
+  List<String> partyBlocked = [];
   String discordAppId = '';
 
   // ---- Вікно ----
@@ -82,6 +89,11 @@ class Settings extends ChangeNotifier {
       tintBackground = j['tintBackground'] as bool? ?? tintBackground;
       globalHotkeys = j['globalHotkeys'] as bool? ?? globalHotkeys;
       discordEnabled = j['discordEnabled'] as bool? ?? discordEnabled;
+      partyName = j['partyName'] as String? ?? partyName;
+      partyHostApproval = j['partyHostApproval'] as bool? ?? partyHostApproval;
+      partyMaxPerGuest = j['partyMaxPerGuest'] as int? ?? partyMaxPerGuest;
+      partyNoRepeats = j['partyNoRepeats'] as bool? ?? partyNoRepeats;
+      partyBlocked = (j['partyBlocked'] as List?)?.map((e) => '$e').toList() ?? partyBlocked;
       discordAppId = j['discordAppId'] as String? ?? discordAppId;
       windowBounds = (j['windowBounds'] as List?)?.map((e) => (e as num).toDouble()).toList();
       windowMaximized = j['windowMaximized'] as bool? ?? false;
@@ -114,6 +126,11 @@ class Settings extends ChangeNotifier {
       'tintBackground': tintBackground,
       'globalHotkeys': globalHotkeys,
       'discordEnabled': discordEnabled,
+      'partyName': partyName,
+      'partyHostApproval': partyHostApproval,
+      'partyMaxPerGuest': partyMaxPerGuest,
+      'partyNoRepeats': partyNoRepeats,
+      'partyBlocked': partyBlocked,
       'discordAppId': discordAppId,
       'windowBounds': windowBounds,
       'windowMaximized': windowMaximized,

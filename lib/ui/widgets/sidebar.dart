@@ -21,7 +21,7 @@ class Sidebar extends StatelessWidget {
       width: 232,
       color: c.sidebar,
       child: ListenableBuilder(
-        listenable: Listenable.merge([app.nav, app.library, app.importer, app.downloader, app.tools]),
+        listenable: Listenable.merge([app.nav, app.library, app.importer, app.downloader, app.tools, app.guests, app.partyEngine]),
         builder: (context, _) {
           final r = app.nav.current;
           return Column(
@@ -95,6 +95,13 @@ class Sidebar extends StatelessWidget {
                 'Статистика',
                 r is StatsRoute,
                 () => app.nav.go(const StatsRoute()),
+              ),
+              _NavItem(
+                Icons.celebration_rounded,
+                'Party Mode',
+                r is PartyRoute || r is PartySetRoute || r is PartyLiveRoute,
+                () => app.nav.go(app.partyEngine.running ? const PartyLiveRoute() : const PartyRoute()),
+                badge: app.guests.pending.isNotEmpty ? '${app.guests.pending.length}' : (app.partyEngine.running ? 'LIVE' : null),
               ),
               _NavItem(
                 Icons.sync_rounded,

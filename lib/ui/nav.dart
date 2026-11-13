@@ -75,6 +75,22 @@ class DownloadsRoute extends AppRoute {
   const DownloadsRoute();
 }
 
+/// Party Mode: сети, вечірка з гостями, Soundboard.
+class PartyRoute extends AppRoute {
+  const PartyRoute();
+}
+
+/// Редактор сету.
+class PartySetRoute extends AppRoute {
+  const PartySetRoute(this.id);
+  final String id;
+}
+
+/// Live-екран сету, що виконується.
+class PartyLiveRoute extends AppRoute {
+  const PartyLiveRoute();
+}
+
 class SettingsRoute extends AppRoute {
   const SettingsRoute();
 }
@@ -159,6 +175,7 @@ class Nav extends ChangeNotifier {
       (ArtistRoute x, ArtistRoute y) => x.name == y.name,
       (PlaylistRoute x, PlaylistRoute y) => x.id == y.id,
       (SmartPlaylistRoute x, SmartPlaylistRoute y) => x.id == y.id,
+      (PartySetRoute x, PartySetRoute y) => x.id == y.id,
       _ => true,
     };
   }

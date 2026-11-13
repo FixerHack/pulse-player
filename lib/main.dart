@@ -45,6 +45,13 @@ Future<void> main(List<String> args) async {
     await SystemIntegration.restoreBounds(app.settings);
     await windowManager.show();
     await windowManager.focus();
+    // Інколи Flutter не отримує розмір, відновлений до показу вікна, і малює 1280×800,
+    // розтягнуте на все вікно. «Поштовх» на 1 px змушує його перерахувати розмір.
+    if (!await windowManager.isMaximized()) {
+      final b = await windowManager.getBounds();
+      await windowManager.setBounds(Rect.fromLTWH(b.left, b.top, b.width + 1, b.height));
+      await windowManager.setBounds(b);
+    }
   });
 
   runApp(const PulseApp());
