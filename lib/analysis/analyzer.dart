@@ -11,6 +11,7 @@ import '../core/settings.dart';
 import '../data/db.dart';
 import '../data/library.dart';
 import '../download/tools.dart';
+import '../core/proc.dart';
 import 'dsp.dart';
 
 /// Фоновий аналіз треків через ffmpeg: хвиля, спектр, гучність, BPM, тональність.
@@ -32,6 +33,9 @@ class Analyzer extends ChangeNotifier {
   final Set<int> _failed = {};
   int? currentId;
 
+  /// Чи зараз ідуть завантаження: тоді аналізуємо лише трек, що грає.
+  bool Function() paused = () => false;
+
   /// Сповіщає, коли з'явилися нові файли хвилі/спектра (id треку).
   final analyzed = ValueNotifier<int?>(null);
 
@@ -43,6 +47,8 @@ class Analyzer extends ChangeNotifier {
     _priority = id;
     _kick();
   }
+
+  void kick() => _kick();
 
   void _kick() {
     if (_running || !enabled) return;
@@ -57,7 +63,7 @@ class Analyzer extends ChangeNotifier {
         final p = _priority == null ? null : library.byId[_priority];
         if (p != null && p.analyzedAt == null && !_failed.contains(p.id)) {
           next = p;
-        } else {
+        } else if (!paused()) {
           next = library.songs.where((s) => s.analyzedAt == null && !_failed.contains(s.id)).firstOrNull;
         }
         if (next == null) break;
@@ -65,8 +71,8 @@ class Analyzer extends ChangeNotifier {
         notifyListeners();
         final ok = await _analyze(next);
         if (!ok) _failed.add(next.id);
-        // Невелика пауза, щоб не навантажувати диск і CPU безперервно.
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        // Пауза, щоб не навантажувати диск і процесор безперервно (на телефоні — і не гріти його).
+        await Future<void>.delayed(Duration(milliseconds: isAndroid ? 1500 : 200));
       }
     } finally {
       currentId = null;
@@ -77,39 +83,18 @@ class Analyzer extends ChangeNotifier {
 
   Future<bool> _analyze(Song s) async {
     try {
-      final proc = await Tools.startFfmpeg([
-        '-v',
-        'error',
-        '-nostdin',
-        '-i',
-        AppPaths.song(s.fileName),
-        '-ac',
-        '1',
-        '-ar',
-        '$analysisRate',
-        '-f',
-        'f32le',
-        '-',
-      ]);
-      final bb = BytesBuilder(copy: false);
-      final outDone = proc.stdout.forEach(bb.add);
-      final errDone = proc.stderr.drain<void>();
-      final code = await proc.exitCode;
-      await outDone;
-      await errDone;
-      if (code != 0) return false;
-      final bytes = bb.takeBytes();
-      final pcm = bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4);
-      final r = await Isolate.run(() => analyzePcm(pcm));
-      await File(AppPaths.waveFile(s.fileHash)).writeAsBytes(r.wave);
-      await File(AppPaths.specFile(s.fileHash)).writeAsBytes(r.spec);
-      await library.setAnalysis(
-        s.id,
-        bpm: r.bpm,
-        key: r.camelot,
-        loudness: r.loudness,
-        durationMs: pcm.length * 1000 ~/ analysisRate,
-      );
+      final (exe, env) = await Tools.ffmpegCommand();
+      final args = [
+        '-v', 'error', '-nostdin', //
+        if (isAndroid) ...['-threads', '1'],
+        '-i', AppPaths.song(s.fileName),
+        '-vn', '-ac', '1', '-ar', '$analysisRate', '-f', 'f32le', '-',
+      ];
+      final wave = AppPaths.waveFile(s.fileHash), spec = AppPaths.specFile(s.fileHash);
+      // Увесь важкий шлях (процес, ~10 МБ PCM на трек, розрахунки, запис) — поза UI-потоком.
+      final r = await Isolate.run(() => _analyzeFile(exe, args, env, wave, spec));
+      if (r == null) return false;
+      await library.setAnalysis(s.id, bpm: r.bpm, key: r.key, loudness: r.loudness, durationMs: r.durationMs);
       _waveCache.remove(s.fileHash);
       _specCache.remove(s.fileHash);
       analyzed.value = s.id;
@@ -135,4 +120,30 @@ class Analyzer extends ChangeNotifier {
     if (cache.length > 64) cache.clear();
     return cache[key] = f.readAsBytesSync();
   }
+}
+
+typedef _Analyzed = ({double? bpm, String? key, double? loudness, int durationMs});
+
+Future<_Analyzed?> _analyzeFile(
+  String exe,
+  List<String> args,
+  Map<String, String>? env,
+  String waveFile,
+  String specFile,
+) async {
+  final proc = await Process.start(exe, args, environment: env);
+  lowerPriority(proc.pid);
+  final bb = BytesBuilder(copy: false);
+  final outDone = proc.stdout.forEach(bb.add);
+  final errDone = proc.stderr.drain<void>();
+  final code = await proc.exitCode;
+  await outDone;
+  await errDone;
+  if (code != 0) return null;
+  final bytes = bb.takeBytes();
+  final pcm = bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4);
+  final r = analyzePcm(pcm);
+  await File(waveFile).writeAsBytes(r.wave);
+  await File(specFile).writeAsBytes(r.spec);
+  return (bpm: r.bpm, key: r.camelot, loudness: r.loudness, durationMs: pcm.length * 1000 ~/ analysisRate);
 }

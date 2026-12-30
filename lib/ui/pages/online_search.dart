@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,20 +6,43 @@ import 'package:flutter/material.dart';
 import '../../core/format.dart';
 import '../../core/platform.dart';
 import '../../download/downloader.dart';
+import '../../online/finder.dart';
+import '../../online/match.dart';
 import '../../online/ytmusic.dart';
 import '../../services.dart';
+import '../nav.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 
 enum OnlineSource {
   ytMusic('YouTube Music'),
+  youtube('YouTube'),
   soundcloud('SoundCloud');
 
   const OnlineSource(this.label);
   final String label;
+
+  Future<List<OnlineTrack>> search(String q) async {
+    if (this == OnlineSource.ytMusic) return YtMusic.search(q);
+    // SoundCloud і звичайний YouTube шукаємо через yt-dlp.
+    await app.tools.ensureYtDlp();
+    return this == OnlineSource.soundcloud ? OnlineFinder.soundcloud(q) : OnlineFinder.youtube(q, limit: 15);
+  }
 }
 
-/// Пошук пісень в інтернеті з завантаженням в один клік.
+/// Чи є вже такий трек у бібліотеці: за посиланням або за назвою, виконавцем і тривалістю.
+int? ownedId(OnlineTrack t) =>
+    app.library.idBySource(t.url) ?? app.library.findSame(t.title, t.artist, t.durationSec)?.id;
+
+bool isOwned(OnlineTrack t) => ownedId(t) != null || (app.downloader.jobFor(t.url)?.isActive ?? false);
+
+class _Found {
+  List<OnlineTrack>? tracks;
+  String? error;
+  bool loading = true;
+}
+
+/// Пошук пісень в інтернеті з завантаженням в один дотик.
 class OnlineSearchView extends StatefulWidget {
   const OnlineSearchView({super.key, required this.query});
   final String query;
@@ -30,12 +52,13 @@ class OnlineSearchView extends StatefulWidget {
 }
 
 class _OnlineSearchViewState extends State<OnlineSearchView> {
-  OnlineSource _source = OnlineSource.ytMusic;
-  List<OnlineTrack>? _results;
-  String? _error;
-  bool _loading = false;
+  /// null — усі джерела одразу.
+  OnlineSource? _source;
   Timer? _debounce;
-  int _requestId = 0;
+
+  /// Результати для поточного запиту: перемикання джерел не шукає вдруге.
+  final _found = <OnlineSource, _Found>{};
+  String _query = '';
 
   @override
   void initState() {
@@ -46,7 +69,7 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
   @override
   void didUpdateWidget(OnlineSearchView old) {
     super.didUpdateWidget(old);
-    if (old.query != widget.query) _schedule();
+    if (old.query.trim() != widget.query.trim()) _schedule();
   }
 
   @override
@@ -58,123 +81,143 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
   /// Не шлемо запит на кожну літеру — чекаємо паузу в наборі.
   void _schedule() {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 600), _search);
-  }
-
-  Future<void> _search() async {
+    // Результати попереднього запиту більше не показуємо — одразу видно, що шукаємо нове.
+    _found.clear();
+    _query = '';
     final q = widget.query.trim();
     if (q.length < 2) return;
-    final id = ++_requestId;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final r = switch (_source) {
-        OnlineSource.ytMusic => await YtMusic.search(q),
-        OnlineSource.soundcloud => await _searchSoundcloud(q),
-      };
-      if (!mounted || id != _requestId) return;
-      setState(() => _results = r);
-    } catch (e) {
-      if (!mounted || id != _requestId) return;
-      setState(() {
-        _results = null;
-        _error = e is SocketException || e is TimeoutException
-            ? 'Немає з\'єднання з інтернетом'
-            : 'Не вдалося виконати пошук: $e';
-      });
-    } finally {
-      if (mounted && id == _requestId) setState(() => _loading = false);
+    for (final s in _wanted) {
+      _found[s] = _Found();
     }
+    _debounce = Timer(const Duration(milliseconds: 500), () {
+      _query = q;
+      _found.clear();
+      _load();
+    });
   }
 
-  /// SoundCloud шукаємо через yt-dlp (у нього вбудована підтримка).
-  Future<List<OnlineTrack>> _searchSoundcloud(String q) async {
-    await app.tools.ensureYtDlp();
-    final r = await Tools.runYtDlp(['-J', '--flat-playlist', '--no-warnings', 'scsearch15:$q'])
-        .timeout(const Duration(seconds: 40));
-    if (r.exitCode != 0) throw Exception((r.stderr as String).trim().split('\n').last);
-    final entries = ((jsonDecode(r.stdout as String) as Map)['entries'] as List? ?? const [])
-        .whereType<Map<String, dynamic>>();
-    return [
-      for (final e in entries)
-        if (e['url'] is String)
-          () {
-            // На SoundCloud назва часто «Виконавець - Назва».
-            final full = '${e['title'] ?? ''}';
-            final dash = full.indexOf(' - ');
-            return OnlineTrack(
-              source: 'SoundCloud',
-              url: e['url'] as String,
-              title: dash > 0 ? full.substring(dash + 3) : full,
-              artist: dash > 0 ? full.substring(0, dash) : '${e['uploader'] ?? ''}',
-              durationSec: (e['duration'] as num?)?.round(),
-            );
-          }(),
-    ];
+  List<OnlineSource> get _wanted =>
+      _source == null ? const [OnlineSource.ytMusic, OnlineSource.soundcloud] : [_source!];
+
+  void _load({bool retry = false}) {
+    if (_query.isEmpty) return;
+    for (final s in _wanted) {
+      final have = _found[s];
+      if (have != null && !(retry && have.error != null)) continue;
+      _search(s, _found[s] = _Found());
+    }
+    setState(() {});
+  }
+
+  Future<void> _search(OnlineSource s, _Found f) async {
+    try {
+      f.tracks = await s.search(_query);
+    } catch (e) {
+      f.error = e is SocketException || e is TimeoutException
+          ? 'Немає з\'єднання з інтернетом'
+          : 'Не вдалося виконати пошук: $e';
+    }
+    f.loading = false;
+    // Поки чекали, запит міг змінитися — тоді цей результат уже нікому не потрібен.
+    if (mounted && identical(_found[s], f)) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final c = context.c;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
           padding: EdgeInsets.fromLTRB(hpad(context), 0, hpad(context), 8),
           child: Row(
             children: [
-              for (final s in OnlineSource.values) ...[
-                _Chip(
-                  label: s.label,
-                  active: s == _source,
-                  onTap: () {
-                    if (s == _source) return;
-                    setState(() {
+              for (final s in <OnlineSource?>[null, ...OnlineSource.values])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoicePill(
+                    label: s?.label ?? 'Усі',
+                    active: s == _source,
+                    onTap: () {
                       _source = s;
-                      _results = null;
-                    });
-                    _search();
-                  },
-                ),
-                const SizedBox(width: 6),
-              ],
-              const Spacer(),
-              if (_loading)
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                      _load();
+                      setState(() {});
+                    },
+                  ),
                 ),
             ],
           ),
         ),
-        if (_error != null)
-          Padding(
-            padding: EdgeInsets.fromLTRB(hpad(context), 12, hpad(context), 12),
-            child: Text(_error!, style: TextStyle(color: c.danger, fontSize: 13)),
-          )
-        else if (_results != null && _results!.isEmpty && !_loading)
-          const Padding(
-            padding: EdgeInsets.only(top: 40),
-            child: EmptyState(icon: Icons.search_off_rounded, title: 'Нічого не знайдено'),
-          )
-        else if (_results != null)
-          ListenableBuilder(
-            listenable: Listenable.merge([app.downloader, app.library]),
-            builder: (context, _) => Padding(
-              padding: EdgeInsets.fromLTRB(hpad(context) - 8, 0, hpad(context) - 8, 32),
-              child: Column(children: [for (final t in _results!) _ResultRow(track: t)]),
-            ),
-          ),
+        for (final s in _wanted)
+          if (_found[s] case final f?) ..._section(context, s, f),
+        const SizedBox(height: 24),
       ],
     );
   }
+
+  List<Widget> _section(BuildContext context, OnlineSource s, _Found f) {
+    final c = context.c;
+    final all = _source == null;
+    final tracks = f.tracks ?? const <OnlineTrack>[];
+    final shown = all ? tracks.take(8).toList() : tracks;
+    return [
+      if (all)
+        Padding(
+          padding: EdgeInsets.fromLTRB(hpad(context), 10, hpad(context), 4),
+          child: Text(
+            s.label,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text),
+          ),
+        ),
+      if (f.loading)
+        Padding(
+          padding: EdgeInsets.fromLTRB(hpad(context), 14, hpad(context), 14),
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+          ),
+        )
+      else if (f.error != null)
+        Padding(
+          padding: EdgeInsets.fromLTRB(hpad(context), 8, hpad(context), 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(f.error!, style: TextStyle(color: c.danger, fontSize: 13)),
+              const SizedBox(height: 8),
+              PillButton(
+                label: 'Спробувати ще',
+                icon: Icons.refresh_rounded,
+                onTap: () => _load(retry: true),
+              ),
+            ],
+          ),
+        )
+      else if (tracks.isEmpty)
+        Padding(
+          padding: EdgeInsets.fromLTRB(hpad(context), 8, hpad(context), 8),
+          child: Text('Нічого не знайдено', style: TextStyle(color: c.text3, fontSize: 13)),
+        )
+      else
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: hpad(context) - 8),
+          child: Column(
+            children: [for (final t in shown) OnlineTrackRow(key: ValueKey(t.url), track: t)],
+          ),
+        ),
+      if (all && tracks.length > shown.length)
+        Padding(
+          padding: EdgeInsets.fromLTRB(hpad(context), 4, hpad(context), 8),
+          child: PillButton(label: 'Більше з ${s.label}', onTap: () => setState(() => _source = s)),
+        ),
+    ];
+  }
 }
 
-class _Chip extends StatelessWidget {
-  const _Chip({required this.label, required this.active, required this.onTap});
+/// Перемикач-«пігулка» (джерело пошуку, розділ профілю).
+class ChoicePill extends StatelessWidget {
+  const ChoicePill({super.key, required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -188,10 +231,10 @@ class _Chip extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: EdgeInsets.symmetric(horizontal: 14, vertical: isCompact(context) ? 9 : 7),
           decoration: BoxDecoration(
             color: active ? c.accent : c.surface2,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(18),
           ),
           child: Text(
             label,
@@ -207,67 +250,69 @@ class _Chip extends StatelessWidget {
   }
 }
 
-class _ResultRow extends StatelessWidget {
-  const _ResultRow({required this.track});
+/// Знайдений в інтернеті трек: завантажити, стежити за прогресом або грати, якщо він уже є.
+class OnlineTrackRow extends StatelessWidget {
+  const OnlineTrackRow({super.key, required this.track, this.artistLink = true});
   final OnlineTrack track;
 
-  /// Трек уже є в бібліотеці (завантажували з цього ж відео).
-  int? _inLibrary() {
-    final vid = track.id;
-    for (final s in app.library.songs) {
-      final src = s.source;
-      if (src == null) continue;
-      if (src == track.url || (vid != null && Downloader.videoIdOf(src) == vid)) return s.id;
-    }
-    return null;
-  }
-
-  DownloadJob? _job() {
-    for (final j in app.downloader.jobs.reversed) {
-      if (j.url == track.url || (track.id != null && Downloader.videoIdOf(j.url) == track.id)) return j;
-    }
-    return null;
-  }
+  /// Дотик до виконавця відкриває його профіль.
+  final bool artistLink;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([app.downloader, app.library]),
+    builder: (context, _) => _build(context),
+  );
+
+  Widget _build(BuildContext context) {
     final c = context.c;
-    final have = _inLibrary();
-    final job = _job();
-    Widget action;
+    final have = ownedId(track);
+    final job = app.downloader.jobFor(track.url);
+    final active = job != null && job.isActive;
+    final failed = job?.status == DownloadStatus.failed;
+    void download() => app.downloader.addTrack(track);
+    void play() => app.player.playSongs([have!], shuffled: false);
+
+    final Widget action;
     if (have != null) {
-      action = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('У бібліотеці', style: TextStyle(fontSize: 12, color: c.accent)),
-          const SizedBox(width: 4),
-          IconBtn(Icons.play_arrow_rounded, tooltip: 'Грати', onTap: () => app.player.playSongs([have])),
-        ],
+      action = IconBtn(
+        Icons.play_arrow_rounded,
+        size: 24,
+        box: 40,
+        color: c.accent,
+        tooltip: 'Уже в бібліотеці — грати',
+        onTap: play,
       );
-    } else if (job != null && job.isActive) {
+    } else if (active) {
       action = ListenableBuilder(
         listenable: job,
         builder: (context, _) => SizedBox(
-          width: 28,
-          height: 28,
-          child: CircularProgressIndicator(
-            strokeWidth: 2.5,
-            value: job.status == DownloadStatus.downloading ? job.progress : null,
-            color: c.accent,
+          width: 40,
+          height: 40,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              value: job.status == DownloadStatus.downloading ? job.progress : null,
+              color: c.accent,
+            ),
           ),
         ),
       );
     } else {
       action = IconBtn(
-        job?.status == DownloadStatus.failed ? Icons.refresh_rounded : Icons.download_rounded,
-        tooltip: job?.status == DownloadStatus.failed
-            ? 'Помилка: ${job!.error}. Спробувати ще'
-            : 'Завантажити',
-        onTap: () => app.downloader.addUrl(track.url, wholePlaylist: false),
+        failed ? Icons.refresh_rounded : Icons.download_rounded,
+        size: 22,
+        box: 40,
+        tooltip: failed ? 'Помилка: ${job!.error}. Спробувати ще' : 'Завантажити',
+        onTap: download,
       );
     }
+    final compact = isCompact(context);
     return HoverBox(
-      onDoubleTap: have != null ? () => app.player.playSongs([have]) : null,
+      // Телефон: увесь рядок — кнопка. На комп'ютері — подвійний клік.
+      onTap: !compact || active ? null : (have != null ? play : download),
+      onDoubleTap: compact || active ? null : (have != null ? play : download),
       builder: (context, hover) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Row(
@@ -280,9 +325,9 @@ class _ResultRow extends StatelessWidget {
                 child: track.thumb == null
                     ? Cover(null, size: 44, radius: 5, seed: track.title)
                     : Image.network(
-                        track.thumb!,
+                        YtMusic.hiRes(track.thumb!, 132),
                         fit: BoxFit.cover,
-                        cacheWidth: 132,
+                        cacheHeight: 132,
                         errorBuilder: (_, _, _) => Cover(null, size: 44, radius: 5, seed: track.title),
                       ),
               ),
@@ -299,14 +344,19 @@ class _ResultRow extends StatelessWidget {
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: c.text),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    [
-                      if (track.artist.isNotEmpty) track.artist,
-                      if (track.album.isNotEmpty) track.album,
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, color: c.text2),
+                  GestureDetector(
+                    onTap: !artistLink || track.artist.isEmpty
+                        ? null
+                        : () => app.nav.go(ArtistRoute(firstArtist(track.artist))),
+                    child: Text(
+                      [
+                        if (track.artist.isNotEmpty) track.artist,
+                        if (track.album.isNotEmpty) track.album,
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: failed ? c.danger : c.text2),
+                    ),
                   ),
                 ],
               ),
@@ -320,7 +370,7 @@ class _ResultRow extends StatelessWidget {
                   style: TextStyle(fontSize: 13, color: c.text2),
                 ),
               ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 6),
             action,
           ],
         ),

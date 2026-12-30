@@ -6,10 +6,12 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+import '../core/atomic_file.dart';
 import '../core/paths.dart';
 import '../core/settings.dart';
 import '../data/db.dart';
 import '../data/library.dart';
+import 'volume.dart';
 
 enum LoopMode { off, all, one }
 
@@ -41,19 +43,25 @@ class PlayerEngine extends ChangeNotifier {
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
 
-  /// Гучність 0..1 (повзунок); у mpv іде квадратична крива — рівномірно на слух,
-  /// але без «мертвої» зони (з кубічною на 35% вже майже нічого не чути).
-  double volume = 0.8;
+  /// Гучність 0..1 (положення повзунка). Криву й перерахунок для mpv див. у volume.dart.
+  double volume = 0.7;
   bool muted = false;
 
   /// Що зараз лежить у плейлисті mpv: [поточний, наступний?].
   final List<int> _mpv = [];
   Future<void> _lock = Future.value();
   bool _counted = false;
+  Song? _lastCurrent;
   Timer? _saveTimer;
 
   /// Позиція змінюється часто — окремий потік, щоб не перебудовувати весь UI.
   final positionNotifier = ValueNotifier<Duration>(Duration.zero);
+
+  @override
+  void notifyListeners() {
+    _lastCurrent = current;
+    super.notifyListeners();
+  }
 
   Song? get current => (index >= 0 && index < queue.length) ? library.byId[queue[index]] : null;
 
@@ -67,7 +75,11 @@ class PlayerEngine extends ChangeNotifier {
 
   Future<void> init() async {
     // Дозволяємо невелике підсилення понад 100% (для вирівнювання тихих треків).
-    await _native.setProperty('volume-max', '200');
+    await _native.setProperty('volume-max', mpvVolumeMax.toStringAsFixed(0));
+    // libmpv тепер з підтримкою відео — вбудовані в файли обкладинки декодувати не треба.
+    await _native.setProperty('vid', 'no');
+    // Більший запас готового звуку: короткі сплески навантаження (завантаження, аналіз) не чути.
+    await _native.setProperty('audio-buffer', '0.4');
     _p.stream.playing.listen((v) {
       playing = v;
       if (v) _ended = false;
@@ -90,7 +102,10 @@ class PlayerEngine extends ChangeNotifier {
     _p.stream.completed.listen((done) {
       if (!done) return;
       // Сюди потрапляємо лише коли наступного треку немає.
-      sleepAfterTrack = false;
+      if (sleepAfterTrack) {
+        sleepAfterTrack = false;
+        _applyRepeat();
+      }
       if (_mpv.length <= 1) {
         _ended = true;
         playing = false;
@@ -110,6 +125,13 @@ class PlayerEngine extends ChangeNotifier {
 
   void _onPosition(Duration pos) {
     final delta = pos - position;
+    // Повтор одного треку: кожне коло — нове прослуховування.
+    if (_counted &&
+        pos.inSeconds < 1 &&
+        duration.inSeconds > 5 &&
+        position > duration - const Duration(seconds: 2)) {
+      _counted = false;
+    }
     if (playing && delta > Duration.zero && delta < const Duration(seconds: 2)) {
       _listenedMs += delta.inMilliseconds;
       // Пишемо історію одразу (після 5 с) і оновлюємо кожні 10 с — переживе навіть аварійне закриття.
@@ -119,7 +141,9 @@ class PlayerEngine extends ChangeNotifier {
       }
     }
     position = pos;
-    positionNotifier.value = pos;
+    // mpv звітує десятки разів на секунду — екрану стільки не треба.
+    final shown = (pos - positionNotifier.value).inMilliseconds;
+    if (shown < 0 || shown >= (Platform.isAndroid ? 250 : 100)) positionNotifier.value = pos;
     final s = current;
     if (s != null && !_counted) {
       final d = duration.inMilliseconds > 0 ? duration : Duration(milliseconds: s.durationMs);
@@ -129,7 +153,7 @@ class PlayerEngine extends ChangeNotifier {
         library.markPlayed(s.id);
       }
     }
-    _scheduleSave();
+    _scheduleSave(soon: false);
   }
 
   /// mpv сам перейшов на наступний трек (gapless).
@@ -145,6 +169,7 @@ class PlayerEngine extends ChangeNotifier {
           // Таймер сну «після цього треку».
           sleepAfterTrack = false;
           await _p.pause();
+          await _applyRepeat();
           await _p.seek(Duration.zero);
         }
         await _p.remove(0);
@@ -159,6 +184,7 @@ class PlayerEngine extends ChangeNotifier {
     _flushHistory();
     _historyTrack = current?.id;
     _historyStart = DateTime.now();
+    if (abB != null) _resetNativeAb();
     abA = null;
     abB = null;
     _counted = false;
@@ -176,7 +202,8 @@ class PlayerEngine extends ChangeNotifier {
     if (!library.loaded) return;
     final missing = queue.where((id) => !library.byId.containsKey(id)).toSet();
     if (missing.isEmpty) {
-      notifyListeners();
+      // Бібліотека змінюється часто (імпорт, аналіз) — плеєру важливий лише поточний трек.
+      if (!identical(current, _lastCurrent)) notifyListeners();
       return;
     }
     final cur = index >= 0 && index < queue.length ? queue[index] : null;
@@ -203,6 +230,9 @@ class PlayerEngine extends ChangeNotifier {
     _lock = f.then((_) {}, onError: (e) => debugPrint('player op failed: $e'));
     return f;
   }
+
+  /// Чи відкритий файл треку зараз (грає або вже підготовлений наступним).
+  bool isLoaded(int id) => _mpv.contains(id);
 
   mk.Media _media(int id) => mk.Media(AppPaths.song(library.byId[id]!.fileName));
 
@@ -254,8 +284,9 @@ class PlayerEngine extends ChangeNotifier {
     }
   });
 
+  /// Поки чекаємо «сон після треку», повтор вимкнено — інакше трек ніколи не закінчиться.
   Future<void> _applyRepeat() => _p.setPlaylistMode(
-    repeat == LoopMode.one || (repeat == LoopMode.all && queue.length == 1)
+    !sleepAfterTrack && (repeat == LoopMode.one || (repeat == LoopMode.all && queue.length == 1))
         ? mk.PlaylistMode.single
         : mk.PlaylistMode.none,
   );
@@ -360,8 +391,6 @@ class PlayerEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  double _mpvVolume() => pow(volume, 2) * 100;
-
   /// Поправка гучності в dB: вирівнювання мінус попереднє підсилення еквалайзера (проти кліпінгу).
   double get gainDb {
     var g = normalizationGain;
@@ -369,8 +398,17 @@ class PlayerEngine extends ChangeNotifier {
     return g;
   }
 
+  bool _ducked = false;
+
+  /// Тимчасово тихіше (говорить навігатор тощо).
+  Future<void> setDucked(bool v) async {
+    if (_ducked == v) return;
+    _ducked = v;
+    await _applyVolume();
+  }
+
   Future<void> _applyVolume() =>
-      _p.setVolume(muted ? 0 : (_mpvVolume() * pow(10, gainDb / 20)).clamp(0, 200).toDouble());
+      _p.setVolume(muted ? 0 : mpvVolumeFor(volume, gainDb: gainDb, factor: _ducked ? 0.3 : 1));
 
   Future<void> toggleShuffle() async {
     shuffle = !shuffle;
@@ -480,6 +518,7 @@ class PlayerEngine extends ChangeNotifier {
   DateTime? sleepAt;
   bool sleepAfterTrack = false;
   Timer? _sleepTimer;
+  int _sleepToken = 0;
 
   int _listenedMs = 0;
   int? _historyTrack;
@@ -561,19 +600,25 @@ class PlayerEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _resetNativeAb() async {
+    await _native.setProperty('ab-loop-a', 'no');
+    await _native.setProperty('ab-loop-b', 'no');
+  }
+
   Future<void> clearAbLoop() async {
     abA = null;
     abB = null;
-    await _native.setProperty('ab-loop-a', 'no');
-    await _native.setProperty('ab-loop-b', 'no');
+    await _resetNativeAb();
     notifyListeners();
   }
 
   /// [after] = null скасовує таймер; [endOfTrack] — зупинитись після поточного треку.
   void setSleepTimer(Duration? after, {bool endOfTrack = false}) {
     _sleepTimer?.cancel();
+    _sleepToken++;
     sleepAt = null;
     sleepAfterTrack = endOfTrack;
+    _applyRepeat();
     if (after != null) {
       sleepAt = DateTime.now().add(after);
       _sleepTimer = Timer(after, _sleepFadeOut);
@@ -584,39 +629,54 @@ class PlayerEngine extends ChangeNotifier {
   /// Плавно приглушує звук за 8 секунд і ставить на паузу.
   Future<void> _sleepFadeOut() async {
     sleepAt = null;
+    final token = _sleepToken;
+    notifyListeners();
     const steps = 40;
-    final start = muted ? 0.0 : (_mpvVolume() * pow(10, gainDb / 20)).clamp(0, 200).toDouble();
+    final db = gainDb;
     for (var i = 1; i <= steps; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      await _p.setVolume(start * (1 - i / steps));
+      // Користувач міг скасувати чи поставити новий таймер.
+      if (token != _sleepToken) {
+        await _applyVolume();
+        return;
+      }
+      await _p.setVolume(muted ? 0 : mpvVolumeFor(volume, gainDb: db, factor: 1 - i / steps));
     }
     await _p.pause();
     await _applyVolume();
     notifyListeners();
   }
 
-  void _flushHistory() {
+  Future<void> _flushHistory() async {
     final id = _historyTrack, at = _historyStart, row = _historyRow, ms = _listenedMs;
-    if (id != null && at != null && ms >= 5000) library.saveHistory(row, id, at, ms);
     _listenedMs = 0;
     _historyRow = null;
     _historySavedMs = 0;
+    if (id != null && at != null && ms >= 5000) await library.saveHistory(row, id, at, ms);
   }
 
   // ---------- Збереження стану між запусками ----------
 
-  /// Не частіше ніж раз на 2 с (позиція оновлюється кілька разів на секунду,
-  /// тож «відкладати» таймер не можна — інакше під час відтворення стан не зберігся б ніколи).
-  void _scheduleSave() {
-    if (_saveTimer?.isActive ?? false) return;
-    _saveTimer = Timer(const Duration(seconds: 2), saveState);
+  /// Зміни користувача пишемо за 2 с, саму лише позицію — раз на 10 с (у файлі вся черга,
+  /// на телефоні зайві записи відчутні). Активний таймер не відкладаємо, інакше стан не зберігся б ніколи.
+  void _scheduleSave({bool soon = true}) {
+    if (_saveTimer?.isActive ?? false) {
+      if (!soon || _saveSoon) return;
+      _saveTimer!.cancel();
+    }
+    _saveSoon = soon;
+    _saveTimer = Timer(Duration(seconds: soon ? 2 : 10), saveState);
   }
+
+  bool _saveSoon = false;
 
   /// Перед виходом: записати історію й стан.
   Future<void> shutdown() async {
-    _flushHistory();
+    await _flushHistory();
     await saveState();
   }
+
+  Future<void> _writing = Future.value();
 
   Future<void> saveState() async {
     _saveTimer?.cancel();
@@ -628,10 +688,12 @@ class PlayerEngine extends ChangeNotifier {
       'shuffle': shuffle,
       'repeat': repeat.name,
       'volume': volume,
+      'volumeCurve': 2,
     };
     try {
-      await File(AppPaths.stateFile()).writeAsString(jsonEncode(j));
+      await (_writing = _writing.then((_) => writeAtomic(AppPaths.stateFile(), jsonEncode(j))));
     } catch (e) {
+      _writing = Future.value();
       debugPrint('state save failed: $e');
     }
   }
@@ -644,7 +706,8 @@ class PlayerEngine extends ChangeNotifier {
         return;
       }
       final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      volume = (j['volume'] as num?)?.toDouble() ?? volume;
+      final saved = (j['volume'] as num?)?.toDouble();
+      if (saved != null) volume = (j['volumeCurve'] == 2 ? saved : migrateOldSlider(saved)).clamp(0.0, 1.0);
       shuffle = j['shuffle'] as bool? ?? false;
       repeat = LoopMode.values.asNameMap()[j['repeat']] ?? LoopMode.off;
       await _applyVolume();
@@ -664,7 +727,7 @@ class PlayerEngine extends ChangeNotifier {
 
   @override
   Future<void> dispose() async {
-    _flushHistory();
+    await _flushHistory();
     await saveState();
     await _p.dispose();
     super.dispose();

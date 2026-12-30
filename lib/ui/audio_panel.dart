@@ -67,29 +67,32 @@ class _AudioPanel extends StatelessWidget {
                       const SizedBox(width: 8),
                       Switch(value: s.eqEnabled, onChanged: (v) => s.update((x) => x.eqEnabled = v)),
                       const Spacer(),
-                      PopupMenuButton<String>(
-                        tooltip: 'Пресети',
-                        onSelected: (name) => s.update((x) {
-                          x.eqPreset = name;
-                          x.eqGains = [...eqPresets[name]!];
-                          x.eqEnabled = true;
-                        }),
-                        itemBuilder: (_) => [
-                          for (final n in eqPresets.keys) PopupMenuItem(value: n, height: 34, child: Text(n)),
-                        ],
-                        child: Container(
-                          height: 34,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          decoration: BoxDecoration(
-                            color: c.surface2,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(s.eqPreset, style: TextStyle(fontSize: 13, color: c.text)),
-                              Icon(Icons.expand_more_rounded, size: 18, color: c.text2),
-                            ],
+                      OwnNode(
+                        child: PopupMenuButton<String>(
+                          tooltip: 'Пресети',
+                          onSelected: (name) => s.update((x) {
+                            x.eqPreset = name;
+                            x.eqGains = [...eqPresets[name]!];
+                            x.eqEnabled = true;
+                          }),
+                          itemBuilder: (_) => [
+                            for (final n in eqPresets.keys)
+                              PopupMenuItem(value: n, height: 34, child: Text(n)),
+                          ],
+                          child: Container(
+                            height: 34,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: c.surface2,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(s.eqPreset, style: TextStyle(fontSize: 13, color: c.text)),
+                                Icon(Icons.expand_more_rounded, size: 18, color: c.text2),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -118,16 +121,18 @@ class _AudioPanel extends StatelessWidget {
                                           activeTrackColor: c.accent,
                                           thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
                                         ),
-                                        child: Slider(
-                                          min: -12,
-                                          max: 12,
-                                          divisions: 48,
-                                          value: s.eqGains[i],
-                                          onChanged: (v) => s.update((x) {
-                                            x.eqGains = [...x.eqGains]..[i] = v;
-                                            x.eqPreset = 'Свій';
-                                            x.eqEnabled = true;
-                                          }),
+                                        child: OwnNode(
+                                          child: Slider(
+                                            min: -12,
+                                            max: 12,
+                                            divisions: 48,
+                                            value: s.eqGains[i],
+                                            onChanged: (v) => s.update((x) {
+                                              x.eqGains = [...x.eqGains]..[i] = v;
+                                              x.eqPreset = 'Свій';
+                                              x.eqEnabled = true;
+                                            }),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -172,12 +177,14 @@ class _AudioPanel extends StatelessWidget {
                         Expanded(
                           child: SliderTheme(
                             data: SliderTheme.of(context).copyWith(activeTrackColor: c.accent),
-                            child: Slider(
-                              min: 0.5,
-                              max: 2.0,
-                              divisions: 30,
-                              value: s.speed,
-                              onChanged: (v) => s.update((x) => x.speed = (v * 20).round() / 20),
+                            child: OwnNode(
+                              child: Slider(
+                                min: 0.5,
+                                max: 2.0,
+                                divisions: 30,
+                                value: s.speed,
+                                onChanged: (v) => s.update((x) => x.speed = (v * 20).round() / 20),
+                              ),
                             ),
                           ),
                         ),

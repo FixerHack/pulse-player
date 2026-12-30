@@ -41,8 +41,10 @@ class _StatsPageState extends State<StatsPage> {
   }
 
   Future<void> _load() async {
-    final r = await app.library.historySince(DateTime.now().subtract(Duration(days: _period.days)));
-    if (mounted) setState(() => _records = r);
+    final period = _period;
+    final r = await app.library.historySince(DateTime.now().subtract(Duration(days: period.days)));
+    // Поки читали, період могли перемкнути.
+    if (mounted && period == _period) setState(() => _records = r);
   }
 
   @override
@@ -50,30 +52,34 @@ class _StatsPageState extends State<StatsPage> {
     final c = context.c;
     final recs = _records;
     final lib = app.library;
+    final compact = isCompact(context);
+    final periods = SegmentedButton<_Period>(
+      showSelectedIcon: false,
+      style: SegmentedButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        side: BorderSide(color: c.border),
+        selectedBackgroundColor: c.accent.withValues(alpha: 0.2),
+      ),
+      segments: [for (final p in _Period.values) ButtonSegment(value: p, label: Text(p.label))],
+      selected: {_period},
+      onSelectionChanged: (v) {
+        setState(() {
+          _period = v.first;
+          _records = null;
+        });
+        _load();
+      },
+    );
     return ListView(
       padding: const EdgeInsets.only(bottom: 40),
       children: [
-        PageTitle(
-          'Статистика',
-          subtitle: 'Скільки й що ви слухаєте',
-          trailing: SegmentedButton<_Period>(
-            showSelectedIcon: false,
-            style: SegmentedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              side: BorderSide(color: c.border),
-              selectedBackgroundColor: c.accent.withValues(alpha: 0.2),
-            ),
-            segments: [for (final p in _Period.values) ButtonSegment(value: p, label: Text(p.label))],
-            selected: {_period},
-            onSelectionChanged: (v) {
-              setState(() {
-                _period = v.first;
-                _records = null;
-              });
-              _load();
-            },
+        PageTitle('Статистика', subtitle: 'Скільки й що ви слухаєте', trailing: compact ? null : periods),
+        if (compact)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: periods,
           ),
-        ),
         if (recs == null)
           const Padding(
             padding: EdgeInsets.all(60),
@@ -375,36 +381,38 @@ class _Bars extends StatelessWidget {
       children: [
         for (var i = 0; i < values.length; i++)
           Expanded(
-            child: Tooltip(
-              message: formatLongDuration(Duration(milliseconds: values[i])),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  Flexible(
-                    child: FractionallySizedBox(
-                      heightFactor: max(0.02, values[i] / peak),
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        decoration: BoxDecoration(
-                          color: values[i] == 0
-                              ? c.surface2
-                              : color.withValues(alpha: 0.4 + 0.6 * values[i] / peak),
-                          borderRadius: BorderRadius.circular(3),
+            child: OwnNode(
+              child: Tooltip(
+                message: formatLongDuration(Duration(milliseconds: values[i])),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: FractionallySizedBox(
+                        heightFactor: max(0.02, values[i] / peak),
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          decoration: BoxDecoration(
+                            color: values[i] == 0
+                                ? c.surface2
+                                : color.withValues(alpha: 0.4 + 0.6 * values[i] / peak),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    height: 14,
-                    child: Text(
-                      labels[i],
-                      style: TextStyle(fontSize: 10, color: c.text3),
-                      overflow: TextOverflow.visible,
-                      softWrap: false,
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      height: 14,
+                      child: Text(
+                        labels[i],
+                        style: TextStyle(fontSize: 10, color: c.text3),
+                        overflow: TextOverflow.visible,
+                        softWrap: false,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

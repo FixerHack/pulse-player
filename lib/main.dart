@@ -16,6 +16,7 @@ import 'services.dart';
 import 'ui/mini_player.dart';
 import 'ui/mobile/mobile_shell.dart';
 import 'ui/shell.dart';
+import 'ui/shortcuts.dart';
 import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
@@ -24,7 +25,8 @@ Future<void> main(List<String> args) async {
   if (isAndroid) {
     await app.init();
     // Фонове відтворення й керування зі шторки.
-    await PulseAudioHandler.start(app.player);
+    await PulseAudioHandler.start(app.player, app.partyEngine);
+    await AudioFocus(app.player, app.partyEngine).init().catchError((Object e) => debugPrint('audio session failed: $e'));
     runApp(const PulseApp());
     await AndroidGlue.init();
     return;
@@ -129,10 +131,16 @@ class _PulseAppState extends State<PulseApp> with WindowListener, TrayListener {
   }
 
   Future<void> _quit() async {
+    await app.video.shutdown();
     await app.player.shutdown();
+    await app.downloader.shutdown();
     await app.settings.save();
     try {
       await trayManager.destroy();
+    } catch (_) {}
+    // Дочекатися записів у базу: одразу після цього процес завершується.
+    try {
+      await app.library.db.close().timeout(const Duration(seconds: 3));
     } catch (_) {}
     await windowManager.setPreventClose(false);
     await windowManager.destroy();
@@ -153,44 +161,53 @@ class _PulseAppState extends State<PulseApp> with WindowListener, TrayListener {
   @override
   void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
 
+  /// Побудова теми дорога, а налаштування сповіщають часто — тримаємо останню готову.
+  final _themes = <Brightness, (Color, ThemeData)>{};
+
+  ThemeData _theme(Brightness b, Color accent) {
+    final cached = _themes[b];
+    if (cached != null && cached.$1 == accent) return cached.$2;
+    final t = buildTheme(b, accent);
+    _themes[b] = (accent, t);
+    return t;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: Listenable.merge([app.settings, app.accent]),
       builder: (context, _) {
         final accent = app.accent.color;
-        return TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: accent),
-          duration: const Duration(milliseconds: 600),
-          builder: (context, color, _) {
-            final a = color ?? accent;
-            return MaterialApp(
-              title: 'Pulse',
-              debugShowCheckedModeBanner: false,
-              themeMode: switch (app.settings.themeMode) {
-                AppThemeMode.dark => ThemeMode.dark,
-                AppThemeMode.light => ThemeMode.light,
-                AppThemeMode.system => ThemeMode.system,
-              },
-              theme: buildTheme(Brightness.light, a),
-              darkTheme: buildTheme(Brightness.dark, a),
-              home: isAndroid
-                  ? const MobileShell()
-                  : ListenableBuilder(
-                      listenable: app.system,
-                      builder: (context, _) => app.system.miniMode
-                          ? CallbackShortcuts(
-                              bindings: {
-                                const SingleActivator(LogicalKeyboardKey.keyM, control: true): () =>
-                                    app.system.setMiniMode(false),
-                                const SingleActivator(LogicalKeyboardKey.space): app.player.playPause,
-                              },
-                              child: const Focus(autofocus: true, child: MiniPlayer()),
-                            )
-                          : const Shell(),
-                    ),
-            );
+        final mode = app.settings.themeMode;
+        return MaterialApp(
+          title: 'Pulse',
+          debugShowCheckedModeBanner: false,
+          themeMode: switch (mode) {
+            AppThemeMode.dark => ThemeMode.dark,
+            AppThemeMode.light => ThemeMode.light,
+            AppThemeMode.system => ThemeMode.system,
           },
+          // Будуємо лише ту тему, яка потрібна.
+          theme: _theme(mode == AppThemeMode.dark ? Brightness.dark : Brightness.light, accent),
+          darkTheme: mode == AppThemeMode.light ? null : _theme(Brightness.dark, accent),
+          // Плавна зміна кольору перебудовує весь інтерфейс щокадру — на телефоні міняємо одразу.
+          themeAnimationDuration: isAndroid ? Duration.zero : const Duration(milliseconds: 400),
+          home: isAndroid
+              ? const MobileShell()
+              : ListenableBuilder(
+                  listenable: app.system,
+                  builder: (context, _) => app.system.miniMode
+                      ? CallbackShortcuts(
+                          bindings: {
+                            const SingleActivator(LogicalKeyboardKey.keyM, control: true): () =>
+                                app.system.setMiniMode(false),
+                            const NotTypingActivator(LogicalKeyboardKey.space, includeRepeats: false):
+                                app.player.playPause,
+                          },
+                          child: const Focus(autofocus: true, child: MiniPlayer()),
+                        )
+                      : const Shell(),
+                ),
         );
       },
     );

@@ -56,9 +56,20 @@ Pulse — це плеєр для вашої **власної** музичної 
 - Звичайні плейлисти (імпорт/експорт **M3U**) і **розумні** — за правилами: «найчастіше», «нові за 30 днів», «давно не слухали», за жанром, роком, BPM…
 
 **🌐 Онлайн**
-- **Пошук в інтернеті** прямо в плеєрі — YouTube Music і SoundCloud — і завантаження одним кліком.
-- **Завантаження за посиланням** (yt-dlp): YouTube, YouTube Music, SoundCloud, Bandcamp та сотні інших сайтів, **цілі плейлисти** з докачуванням нового, автоповтори при збоях, пошук заміни для недоступних відео.
-- **Обкладинки 1200×1200** з YouTube Music, **синхронізовані тексти пісень** (LRCLIB), пошук обкладинок (iTunes).
+- **Пошук в інтернеті за назвою** прямо в плеєрі — YouTube Music, YouTube і SoundCloud — і завантаження одним кліком.
+- **Spotify**: вставте посилання на трек, альбом або плейлист — Pulse знайде ті самі пісні на YouTube Music і завантажить їх.
+- **Профіль виконавця**: фото, біографія, популярне, альбоми, схожі виконавці.
+- **Відео в плеєрі** за бажанням: вимкнене, доки його не ввімкнути. Офіційний кліп вмикається сам, а з решти можна вибрати за уривками; ролики зі статичною картинкою відсіюються.
+- **Студійний трек, а не звук кліпу**: за посиланням на відео завантажується сама пісня, без вступів і шуму зі сцени. Для вже скачаного є кнопка «Знайти й замінити» на сторінці «Завантаження».
+- **Саме та версія, яку ви вибрали**: ремікс, концерт чи кавер не підміняється оригіналом, а оригінал — реміксом. Назви впізнаються й тоді, коли реліз підписано іншою абеткою («ДУЛО» = «DULO»).
+- **Завантаження за посиланням** (yt-dlp): YouTube, YouTube Music, SoundCloud, Bandcamp та сотні інших сайтів, **цілі плейлисти** — треки, які вже є, просто додаються, а повторна вставка посилання докачує нове й відновлює порядок; автоповтори при збоях, пошук заміни для недоступних відео.
+- **Офіційні обкладинки до 1200×1200** з YouTube Music (кадр із відео — лише коли офіційної немає), **синхронізовані тексти пісень** (LRCLIB), пошук обкладинок (iTunes).
+
+**🎉 Party Mode**
+- **Сети** — сценарій вечірки з блоків: треки з точками старту й кінця, паузи, ефекти, переходи й оголошення; Pulse виконує його сам, а ви керуєте з live-екрана.
+- **Soundboard** із вбудованими ефектами (airhorn, сирена, скретч…) і власними звуками.
+- **Спільна черга**: гості сканують QR-код і замовляють треки з телефона в тій самій мережі Wi-Fi — з лімітом на гостя, забороною повторів і, за бажанням, схваленням.
+- **Великий екран** для телевізора чи проєктора: обкладинка, текст пісні, QR-код і що гратиме далі.
 
 **🔬 Аналіз треків** (ffmpeg)
 - Хвильова форма, **BPM**, **тональність** (у нотації Camelot — зручно для DJ), гучність для вирівнювання.
@@ -103,7 +114,7 @@ iscc installer\pulse.iss          # інсталятор (Inno Setup 6)
 flutter build apk --release --split-per-abi
 ```
 
-Тести: `flutter test` (мережеві — `flutter test --tags online`).
+Тести: `flutter test --exclude-tags online`; мережеві, що справді качають з інтернету, — `flutter test --tags online`.
 
 ### ⚖️ Відповідальність
 
@@ -130,6 +141,8 @@ All builds are on the **[Releases](https://github.com/FixerHack/pulse-player/rel
 
 > On Android, allow installing "from this source". The app is not (and won't be) on Google Play
 > because of the download-by-link feature.
+>
+> The interface is currently in Ukrainian only.
 
 ### ✨ Features
 
@@ -149,9 +162,20 @@ All builds are on the **[Releases](https://github.com/FixerHack/pulse-player/rel
 - Regular playlists (**M3U** import/export) and **smart** ones built from rules: most played, added in the last 30 days, not played for a while, by genre, year, BPM…
 
 **🌐 Online**
-- **Search the web** right in the player — YouTube Music and SoundCloud — and download in one click.
-- **Download by link** (yt-dlp): YouTube, YouTube Music, SoundCloud, Bandcamp and hundreds of other sites, **whole playlists** with incremental updates, automatic retries, and replacements for unavailable videos.
-- **1200×1200 covers** from YouTube Music, **synced lyrics** (LRCLIB), cover search (iTunes).
+- **Search the web by name** right in the player — YouTube Music, YouTube and SoundCloud — and download in one click.
+- **Spotify**: paste a track, album or playlist link and Pulse finds the same songs on YouTube Music and downloads them.
+- **Artist profiles**: photo, bio, popular tracks, albums, similar artists.
+- **Music videos** in the player, off until you turn them on. The official clip starts by itself; otherwise pick one from short previews. Still-image uploads are filtered out.
+- **Studio audio, not the clip's soundtrack**: a video link downloads the song itself, without intros or stage noise. For tracks you already have, the Downloads page has a "find and replace" button.
+- **The exact version you picked**: a remix, live take or cover is never swapped for the original, or the other way round. Titles match even when the release is spelled in another alphabet ("ДУЛО" = "DULO").
+- **Download by link** (yt-dlp): YouTube, YouTube Music, SoundCloud, Bandcamp and hundreds of other sites, **whole playlists** — tracks you already have are simply added, and pasting the link again fetches what is new and restores the original order; automatic retries, and replacements for unavailable videos.
+- **Official covers up to 1200×1200** from YouTube Music (a video frame only when there is no official one), **synced lyrics** (LRCLIB), cover search (iTunes).
+
+**🎉 Party Mode**
+- **Sets** — a scripted party built from blocks: tracks with cue-in/cue-out points, pauses, effects, transitions and announcements. Pulse plays it by itself while you control it from the live screen.
+- **Soundboard** with built-in effects (airhorn, siren, scratch…) and your own sounds.
+- **Guest queue**: guests scan a QR code and request tracks from their phones on the same Wi-Fi, with a per-guest limit, no repeats and optional host approval.
+- **Big screen** for a TV or projector: cover, lyrics, QR code and what is up next.
 
 **🔬 Track analysis** (ffmpeg)
 - Waveform, **BPM**, **musical key** (Camelot notation — handy for DJs), loudness for normalization.
@@ -196,7 +220,7 @@ iscc installer\pulse.iss          # installer (Inno Setup 6)
 flutter build apk --release --split-per-abi
 ```
 
-Tests: `flutter test` (network tests: `flutter test --tags online`).
+Tests: `flutter test --exclude-tags online`; the ones that really download from the internet: `flutter test --tags online`.
 
 ### ⚖️ Disclaimer
 

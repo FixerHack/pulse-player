@@ -10,6 +10,7 @@ import '../nav.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/track_list.dart';
+import 'artist_page.dart';
 import 'online_search.dart';
 
 Widget _importEmpty(BuildContext context, VoidCallback onImport) => EmptyState(
@@ -116,8 +117,14 @@ class HomePage extends StatelessWidget {
             PageTitle(
               greet,
               subtitle: '${tracksCount(lib.songs.length)} у бібліотеці',
-              trailing: PlayButtons(ids: lib.songs.map((s) => s.id).toList()),
+              // На телефоні кнопки поруч ламають привітання на два рядки.
+              trailing: isCompact(context) ? null : PlayButtons(ids: lib.songs.map((s) => s.id).toList()),
             ),
+            if (isCompact(context))
+              Padding(
+                padding: EdgeInsets.fromLTRB(hpad(context), 0, hpad(context), 8),
+                child: PlayButtons(ids: lib.songs.map((s) => s.id).toList()),
+              ),
             _Shelf(title: 'Нещодавно додані', songs: recent),
             if (played.isNotEmpty) _Shelf(title: 'Нещодавно слухали', songs: played.take(20).toList()),
             if (top.isNotEmpty) _Shelf(title: 'Найчастіше', songs: top.take(20).toList()),
@@ -227,8 +234,12 @@ class CoverCard extends StatelessWidget {
     this.size = 160,
     this.round = false,
     this.onSecondaryTapDown,
+    this.imageUrl,
   });
   final String? coverFile;
+
+  /// Обкладинка з інтернету, якщо власного файлу немає.
+  final String? imageUrl;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
@@ -257,13 +268,24 @@ class CoverCard extends StatelessWidget {
                   Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(round ? size : 8),
-                      boxShadow: const [
-                        BoxShadow(color: Color(0x40000000), blurRadius: 16, offset: Offset(0, 6)),
-                      ],
+                      boxShadow: isCompact(context)
+                          ? null
+                          : const [BoxShadow(color: Color(0x40000000), blurRadius: 16, offset: Offset(0, 6))],
                     ),
-                    child: Cover(coverFile, size: size, radius: round ? size / 2 : 8, seed: seed),
+                    child: coverFile == null && imageUrl != null
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(round ? size / 2 : 8),
+                            child: Image.network(
+                              imageUrl!,
+                              width: size,
+                              height: size,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => Cover(null, size: size, radius: 0, seed: seed),
+                            ),
+                          )
+                        : Cover(coverFile, size: size, radius: round ? size / 2 : 8, seed: seed),
                   ),
-                  if (onPlay != null)
+                  if (onPlay != null && !isCompact(context))
                     Positioned(
                       right: 8,
                       bottom: 8,
@@ -537,7 +559,7 @@ class AlbumPage extends StatelessWidget {
                   IconBtn(
                     Icons.person_outline_rounded,
                     tooltip: 'До виконавця',
-                    onTap: () => app.nav.go(ArtistRoute(a.artist)),
+                    onTap: () => openArtist(context, a.artist),
                   ),
               ],
             ),
@@ -626,79 +648,6 @@ Future<void> _artistMenu(BuildContext context, Offset pos, Artist a) async {
       app.player.playSongs(ids, shuffled: true);
     case 'rename':
       renameArtistDialog(context, a.name);
-  }
-}
-
-class ArtistPage extends StatelessWidget {
-  const ArtistPage({super.key, required this.name});
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: app.library,
-      builder: (context, _) {
-        final a = app.library.findArtist(name);
-        if (a == null) {
-          return const EmptyState(icon: Icons.person_outline_rounded, title: 'Виконавця не знайдено');
-        }
-        final albums = app.library.albums
-            .where((al) => al.songs.any((s) => s.artist.toLowerCase() == a.name.toLowerCase()))
-            .toList();
-        final display = a.name.isEmpty ? 'Невідомий виконавець' : a.name;
-        return TrackList(
-          songs: a.songs,
-          showAlbum: true,
-          header: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              HeroHeader(
-                kind: 'Виконавець',
-                title: display,
-                onTitleTap: a.name.isEmpty ? null : () => renameArtistDialog(context, a.name),
-                meta: [
-                  tracksCount(a.songs.length),
-                  if (albums.isNotEmpty) '${albums.length} альб.',
-                ].join(' · '),
-                cover: Cover(a.coverFile, size: 180, radius: 90, seed: a.name),
-                actions: PlayButtons(
-                  ids: a.songs.map((s) => s.id).toList(),
-                  extra: [
-                    const SizedBox(width: 8),
-                    if (a.name.isNotEmpty)
-                      IconBtn(
-                        Icons.edit_outlined,
-                        tooltip: 'Перейменувати виконавця',
-                        onTap: () => renameArtistDialog(context, a.name),
-                      ),
-                  ],
-                ),
-              ),
-              if (albums.isNotEmpty)
-                SizedBox(
-                  height: 240,
-                  child: ListView(
-                    padding: EdgeInsets.symmetric(horizontal: hpad(context) - 8),
-                    scrollDirection: Axis.horizontal,
-                    children: [
-                      for (final al in albums)
-                        CoverCard(
-                          coverFile: al.coverFile,
-                          seed: al.name,
-                          title: al.name,
-                          subtitle: al.year?.toString() ?? tracksCount(al.songs.length),
-                          onTap: () => app.nav.go(AlbumRoute(al.key)),
-                          onPlay: () =>
-                              app.player.playSongs(al.songs.map((s) => s.id).toList(), shuffled: false),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
   }
 }
 
@@ -814,8 +763,17 @@ class PlaylistMosaic extends StatelessWidget {
 
 // ---------------- Пошук ----------------
 
-class SearchPage extends StatelessWidget {
+class SearchPage extends StatefulWidget {
   const SearchPage({super.key});
+
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  /// Запит, для якого вирішено [_autoOnline].
+  String? _autoFor;
+  bool _autoOnline = false;
 
   static bool _match(String hay, List<String> words) {
     final h = hay.toLowerCase();
@@ -840,9 +798,22 @@ class SearchPage extends StatelessWidget {
             .take(12)
             .toList();
         final nothingLocal = songs.isEmpty && albums.isEmpty && artists.isEmpty;
-        // Якщо в бібліотеці нічого — одразу показуємо інтернет.
-        final online = app.nav.searchOnline || nothingLocal;
-        final tabs = _SearchTabs(online: online, localCount: songs.length);
+        // Якщо в бібліотеці нічого — одразу показуємо інтернет. Вирішуємо раз на запит:
+        // щойно завантажений трек не має перемикати вкладку.
+        final q = words.join(' ');
+        if (q != _autoFor) {
+          _autoFor = q;
+          _autoOnline = nothingLocal;
+        }
+        final online = app.nav.searchOnline || _autoOnline;
+        final tabs = _SearchTabs(
+          online: online,
+          localCount: songs.length,
+          onSelect: (v) {
+            _autoOnline = false;
+            app.nav.setSearchOnline(v);
+          },
+        );
         if (online) {
           return ListView(
             children: [
@@ -936,9 +907,10 @@ class SearchPage extends StatelessWidget {
 }
 
 class _SearchTabs extends StatelessWidget {
-  const _SearchTabs({required this.online, required this.localCount});
+  const _SearchTabs({required this.online, required this.localCount, required this.onSelect});
   final bool online;
   final int localCount;
+  final ValueChanged<bool> onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -968,8 +940,8 @@ class _SearchTabs extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 0, 32, 12),
       child: Row(
         children: [
-          tab('У бібліотеці · $localCount', !online, () => app.nav.setSearchOnline(false)),
-          tab('В інтернеті', online, () => app.nav.setSearchOnline(true)),
+          tab('У бібліотеці · $localCount', !online, () => onSelect(false)),
+          tab('В інтернеті', online, () => onSelect(true)),
         ],
       ),
     );

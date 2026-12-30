@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -5,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../analysis/dsp.dart';
+import '../../core/platform.dart';
 import '../../services.dart';
 
 /// Візуалізатор зі спектра, який аналізатор розрахував заздалегідь.
-/// Синхронізується з позицією відтворення й плавно інтерполюється (60 fps).
+/// Синхронізується з позицією відтворення й плавно інтерполюється
+/// (на комп'ютері — щокадру, на телефоні — близько 30 fps). На паузі не малює нічого.
 class Visualizer extends StatefulWidget {
   const Visualizer({super.key, required this.spec, required this.color, this.height = 64});
   final Uint8List spec;
@@ -22,26 +25,52 @@ class Visualizer extends StatefulWidget {
 class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   final _levels = List<double>.filled(specBands, 0);
+
+  /// Згладжування за один крок; на телефоні кроків удвічі менше, тож вони більші.
+  static final _up = isAndroid ? 0.8 : 0.55, _down = isAndroid ? 0.23 : 0.12;
+
+  /// Перемальовуємо лише полотно, без перебудови віджетів.
+  final _repaint = ValueNotifier<int>(0);
   Duration _lastPos = Duration.zero;
   DateTime _lastPosAt = DateTime.now();
+  Timer? _wake;
 
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_tick)..start();
     app.player.positionNotifier.addListener(_onPos);
+    app.player.addListener(_onPlayer);
   }
 
   @override
   void dispose() {
     app.player.positionNotifier.removeListener(_onPos);
+    app.player.removeListener(_onPlayer);
+    _wake?.cancel();
     _ticker.dispose();
+    _repaint.dispose();
     super.dispose();
   }
 
   void _onPos() {
     _lastPos = app.player.positionNotifier.value;
     _lastPosAt = DateTime.now();
+  }
+
+  /// Після паузи тікер зупинено — запускаємо знову.
+  void _onPlayer() {
+    if (!app.player.playing || _ticker.isActive) return;
+    _onPos();
+    _ticker.start();
+  }
+
+  /// Телефон: пропускаємо кадри зовсім, а не лише перемальовування, — екран не прокидається даремно.
+  void _skipFrames() {
+    _ticker.muted = true;
+    _wake = Timer(const Duration(milliseconds: 28), () {
+      if (mounted) _ticker.muted = !TickerMode.getValuesNotifier(context).value.enabled;
+    });
   }
 
   void _tick(Duration _) {
@@ -62,24 +91,31 @@ class _VisualizerState extends State<Visualizer> with SingleTickerProviderStateM
       }
       final cur = _levels[b];
       // Швидко вгору, повільно вниз — як у справжніх аналізаторах.
-      final next = target > cur ? cur + (target - cur) * 0.55 : cur + (target - cur) * 0.12;
+      final next = target > cur ? cur + (target - cur) * _up : cur + (target - cur) * _down;
       if ((next - cur).abs() > 0.001) changed = true;
       _levels[b] = next;
     }
-    if (changed) setState(() {});
+    if (changed) _repaint.value++;
+    if (!playing && !changed) {
+      _ticker.stop();
+    } else if (isAndroid) {
+      _skipFrames();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size(double.infinity, widget.height),
-      painter: _BarsPainter(_levels, widget.color),
+    return RepaintBoundary(
+      child: CustomPaint(
+        size: Size(double.infinity, widget.height),
+        painter: _BarsPainter(_levels, widget.color, _repaint),
+      ),
     );
   }
 }
 
 class _BarsPainter extends CustomPainter {
-  _BarsPainter(this.levels, this.color);
+  _BarsPainter(this.levels, this.color, Listenable repaint) : super(repaint: repaint);
   final List<double> levels;
   final Color color;
 
@@ -104,5 +140,5 @@ class _BarsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BarsPainter old) => true;
+  bool shouldRepaint(_BarsPainter old) => old.color != color || old.levels != levels;
 }

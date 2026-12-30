@@ -1,40 +1,63 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/paths.dart';
 import '../data/library.dart';
+import '../party/party_engine.dart';
 import 'player_engine.dart';
 
 /// Android: фонове відтворення, сповіщення з кнопками, екран блокування,
 /// кнопки навушників і Bluetooth. Весь стан береться з нашого PlayerEngine.
 class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
-  PulseAudioHandler(this.player) {
+  PulseAudioHandler(this.player, this.party) {
     player.addListener(_sync);
+    party.addListener(_sync);
     player.positionNotifier.addListener(_syncPosition);
     _sync();
   }
 
   final PlayerEngine player;
-  int? _lastId;
-  DateTime _lastPositionPush = DateTime(0);
+  final PartyEngine party;
 
-  static Future<void> start(PlayerEngine player) => AudioService.init(
-    builder: () => PulseAudioHandler(player),
+  /// Під час сету звучать деки Party Mode: без цього система вважала б, що музики немає,
+  /// і могла б зупинити застосунок із вимкненим екраном.
+  bool get _playing => party.running ? !party.paused : player.playing;
+
+  Object? _lastItem;
+  Object? _lastState;
+  DateTime _pushedAt = DateTime(0);
+  Duration _pushedPosition = Duration.zero;
+
+  static Future<void> start(PlayerEngine player, PartyEngine party) => AudioService.init(
+    builder: () => PulseAudioHandler(player, party),
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'com.pulse.player.playback',
       androidNotificationChannelName: 'Відтворення',
       androidNotificationIcon: 'drawable/ic_stat_pulse',
-      // Сповіщення можна змахнути, коли музика на паузі.
-      androidStopForegroundOnPause: true,
+      // Інакше після дзвінка музика продовжувалася б без захисту системи: Android 12+ не дає
+      // знову запустити службу з фону, і відтворення могло б раптово обірватися.
+      androidStopForegroundOnPause: false,
     ),
   );
 
   void _sync() {
-    final s = player.current;
-    if (s?.id != _lastId) {
-      _lastId = s?.id;
-      if (s == null) {
+    final set = party.running ? party.set : null;
+    final s = set != null ? null : player.current;
+    // Назву чи обкладинку могли змінити й під час відтворення.
+    final item = set != null
+        ? (set.id, set.name)
+        : s == null
+        ? null
+        : (s.id, s.title, s.artist, s.album, s.durationMs, s.coverFile);
+    if (item != _lastItem) {
+      _lastItem = item;
+      if (set != null) {
+        mediaItem.add(MediaItem(id: set.id, title: set.name, artist: 'Party Mode'));
+      } else if (s == null) {
         mediaItem.add(null);
       } else {
         final cover = AppPaths.cover(s.coverFile);
@@ -50,25 +73,32 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
         );
       }
     }
+    // Плеєр сповіщає і про речі, яких у шторці не видно.
+    final p = player;
+    final state = (item == null, _playing, p.buffering, p.repeat, p.shuffle, p.settings.speed, item);
+    if (state == _lastState) return;
+    _lastState = state;
     _pushState();
   }
 
-  /// Позицію в шторці оновлюємо не частіше ніж раз на секунду — система сама її «докручує».
+  /// Позицію система «докручує» сама — повідомляємо лише про стрибки (перемотування, A–B, нове коло).
   void _syncPosition() {
-    final now = DateTime.now();
-    if (now.difference(_lastPositionPush).inMilliseconds < 1000) return;
-    _pushState();
+    if (party.running) return;
+    final p = player;
+    final passed = p.playing ? DateTime.now().difference(_pushedAt) * p.settings.speed : Duration.zero;
+    if ((p.position - _pushedPosition - passed).inMilliseconds.abs() > 1500) _pushState();
   }
 
   void _pushState() {
-    _lastPositionPush = DateTime.now();
     final p = player;
-    final hasTrack = p.current != null;
+    _pushedAt = DateTime.now();
+    _pushedPosition = p.position;
+    final hasTrack = p.current != null || party.running;
     playbackState.add(
       PlaybackState(
         controls: [
           MediaControl.skipToPrevious,
-          if (p.playing) MediaControl.pause else MediaControl.play,
+          if (_playing) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
         ],
         systemActions: const {MediaAction.seek, MediaAction.seekForward, MediaAction.seekBackward},
@@ -76,9 +106,9 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
         processingState: !hasTrack
             ? AudioProcessingState.idle
             : (p.buffering ? AudioProcessingState.buffering : AudioProcessingState.ready),
-        playing: p.playing,
+        playing: _playing,
         updatePosition: p.position,
-        speed: p.playing ? 1.0 : 0.0,
+        speed: p.playing ? p.settings.speed : 0.0,
         repeatMode: switch (p.repeat) {
           LoopMode.off => AudioServiceRepeatMode.none,
           LoopMode.all => AudioServiceRepeatMode.all,
@@ -90,22 +120,32 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   @override
-  Future<void> play() => player.play();
+  Future<void> play() async {
+    if (!party.running) return player.play();
+    if (party.paused) await party.togglePause();
+  }
 
   @override
-  Future<void> pause() => player.pause();
+  Future<void> pause() async {
+    if (!party.running) return player.pause();
+    if (!party.paused) await party.togglePause();
+  }
 
   @override
-  Future<void> stop() => player.pause();
+  Future<void> stop() => pause();
 
   @override
-  Future<void> skipToNext() => player.next();
+  Future<void> skipToNext() => party.running ? party.next() : player.next();
 
   @override
-  Future<void> skipToPrevious() => player.previous();
+  Future<void> skipToPrevious() async {
+    if (!party.running) await player.previous();
+  }
 
   @override
-  Future<void> seek(Duration position) => player.seek(position);
+  Future<void> seek(Duration position) async {
+    if (!party.running) await player.seek(position);
+  }
 
   @override
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
@@ -122,5 +162,64 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
     while (player.repeat != want) {
       await player.cycleRepeat();
     }
+  }
+}
+
+/// Аудіофокус Android: пауза на дзвінок чи іншу музику, тихіше під час підказок навігатора,
+/// пауза, коли висмикнули навушники.
+class AudioFocus {
+  AudioFocus(this.player, this.party);
+  final PlayerEngine player;
+  final PartyEngine party;
+
+  bool get _playing => party.running ? !party.paused : player.playing;
+
+  Future<void> _pause() async {
+    if (!party.running) return player.pause();
+    if (!party.paused) await party.togglePause();
+  }
+
+  bool _resume = false;
+  bool _active = false;
+
+  Future<void> init() async {
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+    session.becomingNoisyEventStream.listen((_) {
+      _resume = false;
+      _pause();
+    });
+    session.interruptionEventStream.listen((e) {
+      if (e.type == AudioInterruptionType.duck) {
+        player.setDucked(e.begin);
+      } else if (e.begin) {
+        _resume = _playing;
+        _active = false;
+        // Після приглушення може одразу прийти повна втрата фокуса — кінець приглушення вже не надійде.
+        player.setDucked(false);
+        _pause();
+      } else if (_resume && e.type == AudioInterruptionType.pause) {
+        // Дзвінок закінчився — продовжуємо, якщо самі ж і поставили на паузу.
+        _resume = false;
+        if (!party.running) {
+          player.play();
+        } else if (party.paused) {
+          party.togglePause();
+        }
+      }
+    });
+    Future<void> onChange() async {
+      if (!_playing || _active) return;
+      _active = true;
+      _resume = false;
+      try {
+        await session.setActive(true);
+      } catch (e) {
+        debugPrint('audio focus failed: $e');
+      }
+    }
+
+    player.addListener(() => unawaited(onChange()));
+    party.addListener(() => unawaited(onChange()));
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../download/downloader.dart';
 import '../import/importer.dart';
 import '../services.dart';
 import '../ui/nav.dart';
@@ -12,7 +13,6 @@ class AndroidGlue {
   AndroidGlue._();
 
   static const _ch = MethodChannel('pulse/android');
-  static final _url = RegExp(r'https?://\S+');
 
   static Future<void> init() async {
     _ch.setMethodCallHandler((call) async {
@@ -31,9 +31,11 @@ class AndroidGlue {
 
   /// З YouTube/SoundCloud ділляться текстом на кшталт «Назва https://…» — беремо посилання.
   static void _openShared(String? text) {
-    final url = text == null ? null : _url.firstMatch(text)?.group(0);
+    final url = Downloader.extractUrl(text);
     if (url == null) return;
     app.nav.pendingUrl = url;
+    // Поділилися — значить, хочуть завантажити: не змушуємо тиснути ще одну кнопку.
+    app.nav.pendingStart = true;
     app.nav.go(const DownloadsRoute());
   }
 

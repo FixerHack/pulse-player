@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/format.dart';
+import '../../core/platform.dart';
 import '../../data/db.dart';
 import '../../data/library.dart';
 import '../../data/smart.dart';
@@ -148,12 +149,23 @@ class _SmartEditorState extends State<_SmartEditor> {
   late final _limit = TextEditingController(text: _r.limit?.toString() ?? '');
   final _valueCtls = <SmartCond, TextEditingController>{};
 
+  @override
+  void dispose() {
+    _name.dispose();
+    _limit.dispose();
+    for (final c in _valueCtls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   TextEditingController _ctl(SmartCond c) =>
       _valueCtls.putIfAbsent(c, () => TextEditingController(text: c.value));
 
   @override
   Widget build(BuildContext context) {
     final c = context.c;
+    final compact = isCompact(context);
     final preview = _r.apply(app.library.songs).length;
     Widget dropdown<T>(T value, List<T> items, String Function(T) label, ValueChanged<T> onChanged) =>
         Container(
@@ -173,7 +185,23 @@ class _SmartEditorState extends State<_SmartEditor> {
           ),
         );
 
+    // Телефон: поле й умова в одному рядку, значення — під ними.
+    Widget condRow(List<Widget> what, List<Widget> value) => compact
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: what),
+              ),
+              const SizedBox(height: 6),
+              Row(children: value),
+            ],
+          )
+        : Row(children: [...what, ...value]);
+
     return Dialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: compact ? 16 : 40, vertical: 24),
       child: SizedBox(
         width: 680,
         child: Padding(
@@ -193,7 +221,9 @@ class _SmartEditorState extends State<_SmartEditor> {
                 decoration: const InputDecoration(labelText: 'Назва'),
               ),
               const SizedBox(height: 16),
-              Row(
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 6,
                 children: [
                   Text('Треки, що відповідають ', style: TextStyle(color: c.text2, fontSize: 13)),
                   dropdown<bool>(
@@ -213,8 +243,8 @@ class _SmartEditorState extends State<_SmartEditor> {
                       for (final cond in _r.conds)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
-                          child: Row(
-                            children: [
+                          child: condRow(
+                            [
                               dropdown<SmartField>(cond.field, SmartField.values, (f) => f.label, (f) {
                                 cond.field = f;
                                 if (cond.op.type != f.type) cond.op = SmartOp.forType(f.type).first;
@@ -227,6 +257,8 @@ class _SmartEditorState extends State<_SmartEditor> {
                                 (o) => cond.op = o,
                               ),
                               const SizedBox(width: 8),
+                            ],
+                            [
                               if (cond.field.type != SmartType.bool && cond.op != SmartOp.never)
                                 Expanded(
                                   child: SizedBox(
@@ -269,7 +301,9 @@ class _SmartEditorState extends State<_SmartEditor> {
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 8,
                 children: [
                   Text('Порядок ', style: TextStyle(color: c.text2, fontSize: 13)),
                   dropdown<SmartSort>(_r.sort, SmartSort.values, (s) => s.label, (s) => _r.sort = s),
@@ -291,11 +325,12 @@ class _SmartEditorState extends State<_SmartEditor> {
               const SizedBox(height: 22),
               Row(
                 children: [
-                  Text(
-                    'Зараз підходить: ${tracksCount(preview)}',
-                    style: TextStyle(color: c.text3, fontSize: 12),
+                  Expanded(
+                    child: Text(
+                      'Зараз підходить: ${tracksCount(preview)}',
+                      style: TextStyle(color: c.text3, fontSize: 12),
+                    ),
                   ),
-                  const Spacer(),
                   PillButton(label: 'Скасувати', onTap: () => Navigator.pop(context)),
                   const SizedBox(width: 8),
                   PillButton(

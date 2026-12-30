@@ -8,7 +8,7 @@ import '../core/paths.dart';
 import '../core/settings.dart';
 import '../data/db.dart';
 import '../data/library.dart';
-import '../download/downloader.dart';
+import 'match.dart';
 import 'ytmusic.dart';
 
 /// Рядок синхронізованого тексту.
@@ -64,6 +64,8 @@ class OnlineService extends ChangeNotifier {
   /// Для розширень (CoverUpgrade): notifyListeners захищений.
   void notifyChanged() => notifyListeners();
 
+  /// Останній прохід покращення обкладинок справді дістався до сервісу (а не впав без мережі).
+  bool coversReached = false;
   bool coversBusy = false;
   int coversDone = 0;
   int coversTotal = 0;
@@ -78,7 +80,7 @@ class OnlineService extends ChangeNotifier {
     _lyricsInFlight.add(s.id);
     try {
       final raw = await _fetchLyrics(s);
-      await library.setLyrics(s.id, raw ?? '');
+      await library.setLyrics(s.id, raw ?? '', auto: !force);
       return raw == null ? null : Lyrics.parse(raw);
     } catch (e) {
       debugPrint('lyrics fetch failed: $e');
@@ -107,7 +109,9 @@ class OnlineService extends ChangeNotifier {
     res = await http
         .get(Uri.https('lrclib.net', '/api/search', {'q': '${s.artist} ${s.title}'.trim()}), headers: _ua)
         .timeout(const Duration(seconds: 12));
-    if (res.statusCode != 200) return null;
+    if (res.statusCode == 404) return null;
+    // Тимчасовий збій сервісу — не запам'ятовуємо як «тексту немає».
+    if (res.statusCode != 200) throw HttpException('LRCLIB: HTTP ${res.statusCode}');
     final list = jsonDecode(utf8.decode(res.bodyBytes)) as List;
     for (final item in list.whereType<Map<String, dynamic>>()) {
       final d = (item['duration'] as num?)?.toDouble();
@@ -208,11 +212,12 @@ extension CoverUpgrade on OnlineService {
     if (coversBusy) return 0;
     final todo = library.songs.where((s) {
       final src = s.source;
-      if (src == null || Downloader.videoIdOf(src) == null) return false;
+      if (src == null || youtubeId(src) == null) return false;
       // Уже покращені пропускаємо.
       return !(s.coverFile?.endsWith('_hq.jpg') ?? false);
     }).toList();
     debugPrint('cover upgrade: ${todo.length} tracks to check');
+    coversReached = todo.isEmpty;
     if (todo.isEmpty) return 0;
     coversBusy = true;
     coversDone = 0;
@@ -223,10 +228,14 @@ extension CoverUpgrade on OnlineService {
     final byUrl = <String, String>{};
     for (final s in todo) {
       try {
-        final vid = Downloader.videoIdOf(s.source!)!;
-        final url = await YtMusic.coverUrl(vid);
+        final vid = youtubeId(s.source!)!;
+        final url = await YtMusic.coverUrl(
+          vid,
+          wanted: WantedTrack(title: s.title, artist: s.artist, album: s.album),
+        );
         if (url == null) debugPrint('cover upgrade: no cover for $vid');
         if (url != null) {
+          coversReached = true;
           var name = byUrl[url];
           if (name == null) {
             final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
@@ -237,7 +246,7 @@ extension CoverUpgrade on OnlineService {
             }
           }
           if (name != null) {
-            await library.setCover(s.id, name);
+            await library.setCover(s.id, name, auto: true);
             upgraded++;
           }
         }

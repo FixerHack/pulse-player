@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/atomic_file.dart';
 import '../core/paths.dart';
 import '../core/settings.dart';
 import '../data/db.dart';
@@ -69,6 +70,7 @@ class LibraryExchange {
     'speed',
     'keepPitch',
     'waveformSeekbar',
+    'videoOn',
     'fetchLyrics',
     'findReplacements',
     'downloadFormat',
@@ -187,6 +189,10 @@ class LibraryExchange {
       final remoteMod = (t['modifiedAt'] as int?) ?? (t['addedAt'] as int? ?? 0);
       final have = local[hash];
       try {
+        // Назви файлів приходять ззовні — «..» чи шлях не має вивести за межі бібліотеки.
+        if (!_hashRe.hasMatch(hash) || !_extRe.hasMatch(ext)) {
+          throw const FormatException('Хибна назва файлу');
+        }
         if (have == null) {
           final fileName = '$hash.$ext';
           final dest = AppPaths.song(fileName);
@@ -195,35 +201,33 @@ class LibraryExchange {
             continue;
           }
           final cover = await _cover(t['cover'] as String?, source);
-          final id = await db
-              .into(db.tracks)
-              .insert(
-                TracksCompanion.insert(
-                  title: (t['title'] as String?) ?? hash,
-                  artist: Value((t['artist'] as String?) ?? ''),
-                  album: Value((t['album'] as String?) ?? ''),
-                  albumArtist: Value((t['albumArtist'] as String?) ?? ''),
-                  genre: Value((t['genre'] as String?) ?? ''),
-                  year: Value(t['year'] as int?),
-                  trackNo: Value(t['trackNo'] as int?),
-                  discNo: Value(t['discNo'] as int?),
-                  durationMs: Value((t['durationMs'] as int?) ?? 0),
-                  fileName: fileName,
-                  fileHash: hash,
-                  fileSize: (t['size'] as int?) ?? await File(dest).length(),
-                  format: (t['format'] as String?) ?? ext,
-                  bitrate: Value(t['bitrate'] as int?),
-                  sampleRate: Value(t['sampleRate'] as int?),
-                  coverFile: Value(cover),
-                  source: Value(t['source'] as String?),
-                  addedAt: _date(t['addedAt']) ?? DateTime.now(),
-                  playCount: Value((t['playCount'] as int?) ?? 0),
-                  lastPlayedAt: Value(_date(t['lastPlayedAt'])),
-                  liked: Value((t['liked'] as bool?) ?? false),
-                  lyrics: Value(t['lyrics'] as String?),
-                  modifiedAt: Value(_date(remoteMod)),
-                ),
-              );
+          final id = await lib.insertSong(
+            TracksCompanion.insert(
+              title: (t['title'] as String?) ?? hash,
+              artist: Value((t['artist'] as String?) ?? ''),
+              album: Value((t['album'] as String?) ?? ''),
+              albumArtist: Value((t['albumArtist'] as String?) ?? ''),
+              genre: Value((t['genre'] as String?) ?? ''),
+              year: Value(t['year'] as int?),
+              trackNo: Value(t['trackNo'] as int?),
+              discNo: Value(t['discNo'] as int?),
+              durationMs: Value((t['durationMs'] as int?) ?? 0),
+              fileName: fileName,
+              fileHash: hash,
+              fileSize: (t['size'] as int?) ?? await File(dest).length(),
+              format: (t['format'] as String?) ?? ext,
+              bitrate: Value(t['bitrate'] as int?),
+              sampleRate: Value(t['sampleRate'] as int?),
+              coverFile: Value(cover),
+              source: Value(t['source'] as String?),
+              addedAt: _date(t['addedAt']) ?? DateTime.now(),
+              playCount: Value((t['playCount'] as int?) ?? 0),
+              lastPlayedAt: Value(_date(t['lastPlayedAt'])),
+              liked: Value((t['liked'] as bool?) ?? false),
+              lyrics: Value(t['lyrics'] as String?),
+              modifiedAt: Value(_date(remoteMod)),
+            ),
+          );
           local[hash] = (await (db.select(db.tracks)..where((x) => x.id.equals(id))).getSingle());
           stats.added++;
         } else {
@@ -232,7 +236,7 @@ class LibraryExchange {
           final remotePlays = (t['playCount'] as int?) ?? 0;
           final remoteLast = (t['lastPlayedAt'] as int?) ?? 0;
           String? cover;
-          if (newer && t['cover'] != null && t['cover'] != have.coverFile) {
+          if ((newer || have.coverFile == null) && t['cover'] != null && t['cover'] != have.coverFile) {
             cover = await _cover(t['cover'] as String?, source);
           }
           final changes = TracksCompanion(
@@ -245,7 +249,10 @@ class LibraryExchange {
             trackNo: newer ? Value(t['trackNo'] as int?) : const Value.absent(),
             discNo: newer ? Value(t['discNo'] as int?) : const Value.absent(),
             liked: newer ? Value((t['liked'] as bool?) ?? have.liked) : const Value.absent(),
-            lyrics: newer && t['lyrics'] != null ? Value(t['lyrics'] as String?) : const Value.absent(),
+            // Порожнє заповнюємо завжди, наявне — лише новішим.
+            lyrics: (t['lyrics'] as String? ?? '').isNotEmpty && (newer || (have.lyrics ?? '').isEmpty)
+                ? Value(t['lyrics'] as String?)
+                : const Value.absent(),
             coverFile: cover != null ? Value(cover) : const Value.absent(),
             modifiedAt: newer ? Value(_date(remoteMod)) : const Value.absent(),
             playCount: remotePlays > have.playCount ? Value(remotePlays) : const Value.absent(),
@@ -254,7 +261,7 @@ class LibraryExchange {
                 : const Value.absent(),
           );
           if (changes.toColumns(false).isNotEmpty) {
-            await (db.update(db.tracks)..where((x) => x.id.equals(have.id))).write(changes);
+            await lib.patchSong(have.id, changes);
             if (newer) stats.updated++;
           }
         }
@@ -274,11 +281,16 @@ class LibraryExchange {
     for (final p in (m['playlists'] as List? ?? const []).cast<Map>()) {
       final name = (p['name'] as String?)?.trim() ?? '';
       if (name.isEmpty) continue;
+      final hashes = p['tracks'] as List? ?? const [];
       final ids = [
-        for (final h in (p['tracks'] as List? ?? const []))
+        for (final h in hashes)
           if (idOf[h] != null) idOf[h]!,
       ];
-      final updated = _date(p['updatedAt']) ?? DateTime.now();
+      // Бракує треків — не заміняємо повний список коротшим і лишаємо позначку старішою,
+      // щоб наступна синхронізація доповнила плейлист.
+      final partial = ids.length < hashes.length;
+      var updated = _date(p['updatedAt']) ?? DateTime.now();
+      if (partial) updated = updated.subtract(const Duration(seconds: 1));
       final existing = localPl[name.toLowerCase()];
       if (existing == null) {
         final pid = await db
@@ -292,7 +304,7 @@ class LibraryExchange {
             );
         await _setEntries(pid, ids);
         stats.playlistsAdded++;
-      } else if (updated.isAfter(existing.updatedAt)) {
+      } else if (!partial && updated.isAfter(existing.updatedAt)) {
         await _setEntries(existing.id, ids);
         await (db.update(
           db.playlists,
@@ -343,8 +355,12 @@ class LibraryExchange {
     return stats;
   }
 
+  static final _hashRe = RegExp(r'^[0-9a-f]{40}$');
+  static final _extRe = RegExp(r'^[a-z0-9]{1,5}$');
+  static final _coverRe = RegExp(r'^\w[\w.\-]{0,119}$');
+
   Future<String?> _cover(String? name, FileSource source) async {
-    if (name == null || name.isEmpty) return null;
+    if (name == null || !_coverRe.hasMatch(name) || name.contains('..')) return null;
     final dest = AppPaths.cover(name)!;
     if (await File(dest).exists()) return name;
     return await source.fetchCover(name, dest) ? name : null;
@@ -372,7 +388,7 @@ class LibraryExchange {
     for (final k in portableSettings) {
       if (s.containsKey(k)) cur[k] = s[k];
     }
-    await f.writeAsString(const JsonEncoder.withIndent('  ').convert(cur));
+    await writeAtomic(f.path, const JsonEncoder.withIndent('  ').convert(cur));
     await settings.load();
     settings.update((_) {});
   }

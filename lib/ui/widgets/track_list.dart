@@ -10,7 +10,9 @@ import '../../data/library.dart';
 import '../../services.dart';
 import '../nav.dart';
 import '../theme.dart';
+import '../pages/artist_page.dart';
 import 'common.dart';
+import 'select.dart';
 import 'track_actions.dart';
 
 enum SortKey { title, artist, album, duration, added, plays }
@@ -57,6 +59,9 @@ class TrackList extends StatefulWidget {
 class _TrackListState extends State<TrackList> {
   SortKey? _sort;
   bool _asc = true;
+
+  /// Виділення й опорний рядок для Shift — за id, а не за номером рядка:
+  /// номери зсуваються, щойно в списку щось з'явиться чи зникне.
   final Set<int> _selected = {};
   int? _anchor;
   final _focus = FocusNode();
@@ -64,7 +69,18 @@ class _TrackListState extends State<TrackList> {
 
   static const rowHeight = 56.0;
 
+  List<Song>? _sortedCache;
+  (List<Song>, SortKey?, bool)? _sortedFor;
+
   List<Song> get _sorted {
+    final key = (widget.songs, _sort, _asc);
+    final cached = _sortedCache;
+    if (cached != null && _sortedFor == key) return cached;
+    _sortedFor = key;
+    return _sortedCache = _computeSorted();
+  }
+
+  List<Song> _computeSorted() {
     final list = [...widget.songs];
     final k = _sort;
     if (k == null) return list;
@@ -80,11 +96,23 @@ class _TrackListState extends State<TrackList> {
     return list;
   }
 
+  /// У плейлисті трек може повторюватися, тож там рядок визначає id запису.
+  /// Після сортування записи не збігаються з рядками — тоді id треку (сортування скидає виділення).
+  int _idAt(List<Song> sorted, int i) {
+    final entryIds = widget.entryIds;
+    return entryIds == null || _sort != null ? sorted[i].id : entryIds[i];
+  }
+
+  List<int> _selectedRows(List<Song> sorted) => [
+    for (var i = 0; i < sorted.length; i++)
+      if (_selected.contains(_idAt(sorted, i))) i,
+  ];
+
   @override
   void didUpdateWidget(TrackList old) {
     super.didUpdateWidget(old);
-    if (old.songs.length != widget.songs.length) {
-      _selected.removeWhere((i) => i >= widget.songs.length);
+    if (_selected.isNotEmpty && !identical(old.songs, widget.songs)) {
+      _selected.retainAll({for (var i = 0; i < widget.songs.length; i++) _idAt(widget.songs, i)});
     }
   }
 
@@ -109,36 +137,39 @@ class _TrackListState extends State<TrackList> {
         _asc = k != SortKey.added && k != SortKey.plays;
       }
       _selected.clear();
+      _anchor = null;
     });
   }
 
-  void _onTap(int i) {
+  void _onTap(List<Song> sorted, int i) {
     _focus.requestFocus();
     final keys = HardwareKeyboard.instance;
+    final id = _idAt(sorted, i);
+    final a = !keys.isShiftPressed || _anchor == null
+        ? -1
+        : Iterable<int>.generate(sorted.length)
+              .firstWhere((k) => _idAt(sorted, k) == _anchor, orElse: () => -1);
     setState(() {
-      if (keys.isShiftPressed && _anchor != null) {
-        final a = _anchor!, b = i;
+      if (a >= 0) {
+        final b = i;
         if (!keys.isControlPressed) _selected.clear();
         for (var k = a < b ? a : b; k <= (a < b ? b : a); k++) {
-          _selected.add(k);
+          _selected.add(_idAt(sorted, k));
         }
       } else if (keys.isControlPressed) {
-        _selected.contains(i) ? _selected.remove(i) : _selected.add(i);
-        _anchor = i;
+        _selected.contains(id) ? _selected.remove(id) : _selected.add(id);
+        _anchor = id;
       } else {
         _selected
           ..clear()
-          ..add(i);
-        _anchor = i;
+          ..add(id);
+        _anchor = id;
       }
     });
   }
 
   List<int> _selectionFor(int i, List<Song> sorted) {
-    if (_selected.contains(i) && _selected.length > 1) {
-      final idx = _selected.toList()..sort();
-      return idx.where((k) => k < sorted.length).toList();
-    }
+    if (_selected.length > 1 && _selected.contains(_idAt(sorted, i))) return _selectedRows(sorted);
     return [i];
   }
 
@@ -147,12 +178,13 @@ class _TrackListState extends State<TrackList> {
   }
 
   void _menu(Offset pos, List<Song> sorted, int i) {
-    if (!_selected.contains(i)) {
+    final id = _idAt(sorted, i);
+    if (!_selected.contains(id)) {
       setState(() {
         _selected
           ..clear()
-          ..add(i);
-        _anchor = i;
+          ..add(id);
+        _anchor = id;
       });
     }
     final idx = _selectionFor(i, sorted);
@@ -170,11 +202,12 @@ class _TrackListState extends State<TrackList> {
     if (e is! KeyDownEvent) return KeyEventResult.ignored;
     final ctrl = HardwareKeyboard.instance.isControlPressed;
     if (ctrl && e.logicalKey == LogicalKeyboardKey.keyA) {
-      setState(() => _selected.addAll(List.generate(sorted.length, (i) => i)));
+      setState(() => _selected.addAll(List.generate(sorted.length, (i) => _idAt(sorted, i))));
       return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.enter && _selected.isNotEmpty) {
-      _play(sorted, (_selected.toList()..sort()).first);
+      final first = _selectedRows(sorted).firstOrNull;
+      if (first != null) _play(sorted, first);
       return KeyEventResult.handled;
     }
     if (e.logicalKey == LogicalKeyboardKey.escape) {
@@ -186,8 +219,7 @@ class _TrackListState extends State<TrackList> {
         widget.playlistId != null &&
         widget.entryIds != null &&
         _sort == null) {
-      final ids = [for (final k in _selected) widget.entryIds![k]];
-      app.library.removeFromPlaylist(widget.playlistId!, ids);
+      app.library.removeFromPlaylist(widget.playlistId!, _selected.toList());
       setState(_selected.clear);
       return KeyEventResult.handled;
     }
@@ -201,10 +233,12 @@ class _TrackListState extends State<TrackList> {
     return Focus(
       focusNode: _focus,
       onKeyEvent: (n, e) => _onKey(n, e, sorted),
-      child: ListenableBuilder(
+      child: Select(
         listenable: app.player,
-        builder: (context, _) {
-          final currentId = app.player.current?.id;
+        // Плеєр сповіщає часто (буферизація, черга, гучність) — списку важливе лише це.
+        selector: () => (app.player.current?.id, app.player.playing),
+        builder: (context, value) {
+          final currentId = value.$1;
           final compact = isCompact(context);
           final side = compact ? 4.0 : 24.0;
           return CustomScrollView(
@@ -315,7 +349,7 @@ class _TrackListState extends State<TrackList> {
     final s = sorted[i];
     final c = context.c;
     final isCurrent = s.id == currentId;
-    final selected = _selected.contains(i);
+    final selected = _selected.contains(_idAt(sorted, i));
     // Телефон: тап — грати, довге натискання — меню; без колонок альбому й дати.
     final compact = isCompact(context);
     final showAlbum = widget.showAlbum && !compact;
@@ -323,7 +357,7 @@ class _TrackListState extends State<TrackList> {
 
     Widget content = HoverBox(
       selected: selected,
-      onTap: compact ? () => _play(sorted, i) : () => _onTap(i),
+      onTap: compact ? () => _play(sorted, i) : () => _onTap(sorted, i),
       onDoubleTap: compact ? null : () => _play(sorted, i),
       onSecondaryTapDown: (d) => _menu(d.globalPosition, sorted, i),
       onLongPress: compact ? () => _menu(Offset.zero, sorted, i) : null,
@@ -385,7 +419,10 @@ class _TrackListState extends State<TrackList> {
                         const SizedBox(height: 2),
                         _Link(
                           text: displayArtist(s),
-                          onTap: s.artist.isEmpty ? null : () => app.nav.go(ArtistRoute(s.artist)),
+                          // На телефоні дотик до рядка грає трек — профіль відкривається з меню.
+                          onTap: s.artist.isEmpty || compact
+                              ? null
+                              : (pos) => openArtist(context, s.artist, pos),
                         ),
                       ],
                     ),
@@ -402,7 +439,7 @@ class _TrackListState extends State<TrackList> {
                     text: s.album,
                     onTap: s.album.isEmpty
                         ? null
-                        : () => app.nav.go(AlbumRoute(Album.albumKey(s.album, albumArtistOf(s)))),
+                        : (_) => app.nav.go(AlbumRoute(Album.albumKey(s.album, albumArtistOf(s)))),
                   ),
                 ),
               ),
@@ -496,7 +533,7 @@ class _TrackListState extends State<TrackList> {
 class _Link extends StatefulWidget {
   const _Link({required this.text, this.onTap});
   final String text;
-  final VoidCallback? onTap;
+  final void Function(Offset position)? onTap;
 
   @override
   State<_Link> createState() => _LinkState();
@@ -524,7 +561,7 @@ class _LinkState extends State<_Link> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(onTap: widget.onTap, child: t),
+      child: GestureDetector(onTapUp: (d) => widget.onTap!(d.globalPosition), child: t),
     );
   }
 }
@@ -595,28 +632,34 @@ class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _a,
-      builder: (_, _) {
-        final t = _a.value * 2 * math.pi;
-        double h(double phase) => widget.playing ? 4 + 10 * (0.5 + 0.5 * math.sin(t + phase)).abs() : 4;
-        return SizedBox(
-          width: 16,
-          height: 14,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (final ph in const [0.0, 2.1, 4.2])
-                Container(
-                  width: 3,
-                  height: h(ph),
-                  decoration: BoxDecoration(color: widget.color, borderRadius: BorderRadius.circular(1.5)),
-                ),
-            ],
-          ),
-        );
-      },
+    return RepaintBoundary(
+      child: CustomPaint(
+        size: const Size(16, 14),
+        painter: _PlayingBarsPainter(_a, widget.playing, widget.color),
+      ),
     );
   }
+}
+
+class _PlayingBarsPainter extends CustomPainter {
+  _PlayingBarsPainter(this.anim, this.playing, this.color) : super(repaint: anim);
+  final Animation<double> anim;
+  final bool playing;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = anim.value * 2 * math.pi;
+    final paint = Paint()..color = color;
+    for (final (i, phase) in const [0.0, 2.1, 4.2].indexed) {
+      final h = playing ? 4 + 10 * (0.5 + 0.5 * math.sin(t + phase)) : 4.0;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(i * 6.5, size.height - h, 3, h), const Radius.circular(1.5)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PlayingBarsPainter o) => o.playing != playing || o.color != color;
 }

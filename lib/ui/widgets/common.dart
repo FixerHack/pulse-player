@@ -132,9 +132,24 @@ class _IconBtnState extends State<IconBtn> {
         ),
       ),
     );
-    if (widget.tooltip != null) w = Tooltip(message: widget.tooltip!, child: w);
+    if (widget.tooltip != null) {
+      w = OwnNode(
+        child: Tooltip(message: widget.tooltip!, child: w),
+      );
+    }
     return w;
   }
+}
+
+/// Окремий вузол доступності для [Slider], [Tooltip] та інших віджетів зі спливним шаром.
+/// Без нього Flutter зливає вузли сусідів, шар губить свого «батька», і щойно якась програма
+/// звернеться до вікна через спеціальні можливості Windows, рушій падає (flutter_windows.dll).
+class OwnNode extends StatelessWidget {
+  const OwnNode({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(container: true, child: child);
 }
 
 /// Основна кнопка (заливка акцентом) або другорядна (контур).

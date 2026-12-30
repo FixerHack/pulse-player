@@ -1,17 +1,14 @@
-import 'dart:io';
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/format.dart';
-import '../../core/paths.dart';
 import '../../core/platform.dart';
 import '../../data/db.dart';
 import '../../party/guest_party.dart';
 import '../../services.dart';
 import '../theme.dart';
+import '../widgets/blurred_cover.dart';
 import '../widgets/common.dart';
 import '../widgets/lyrics_view.dart';
 import '../widgets/party_widgets.dart';
@@ -58,13 +55,15 @@ class BigScreen extends StatelessWidget {
                 LayoutBuilder(
                   builder: (context, box) {
                     final scale = (box.maxHeight / 900).clamp(0.6, 1.6);
+                    // Телефон вертикально: бічна колонка не вміщається.
+                    final narrow = box.maxWidth < 600;
                     return Padding(
                       padding: EdgeInsets.all(48 * scale),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Expanded(flex: 5, child: _NowPlaying(song: song, scale: scale, inSet: inSet)),
-                          SizedBox(width: 48 * scale),
+                          if (!narrow) SizedBox(width: 48 * scale),
                           if (!inSet && song != null && (song.lyrics?.isNotEmpty ?? false) && box.maxWidth > 1100)
                             Expanded(
                               flex: 4,
@@ -75,7 +74,11 @@ class BigScreen extends StatelessWidget {
                                 child: LyricsView(song: song),
                               ),
                             ),
-                          SizedBox(width: (320 * scale).toDouble(), child: _Side(scale: scale)),
+                          if (!narrow)
+                            SizedBox(
+                              width: (320 * scale).toDouble(),
+                              child: SingleChildScrollView(child: _Side(scale: scale)),
+                            ),
                         ],
                       ),
                     );
@@ -106,7 +109,6 @@ class _Backdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final path = AppPaths.cover(song?.coverFile);
     final accent = context.c.accent;
     return Stack(
       fit: StackFit.expand,
@@ -120,15 +122,7 @@ class _Backdrop extends StatelessWidget {
             ),
           ),
         ),
-        if (path != null && File(path).existsSync())
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 800),
-            child: ImageFiltered(
-              key: ValueKey(path),
-              imageFilter: ImageFilter.blur(sigmaX: 60, sigmaY: 60),
-              child: Opacity(opacity: 0.55, child: Image.file(File(path), fit: BoxFit.cover)),
-            ),
-          ),
+        BlurredCover(song?.coverFile, opacity: 0.55),
         Container(color: Colors.black.withValues(alpha: 0.35)),
       ],
     );
@@ -156,7 +150,9 @@ class _NowPlaying extends StatelessWidget {
         if (s != null) ...[
           LayoutBuilder(
             builder: (context, box) {
-              final size = (box.maxWidth.clamp(0, 520 * scale)).toDouble();
+              // На невисокому екрані лишаємо місце для назви й смуги прогресу.
+              final limit = (MediaQuery.sizeOf(context).height - 360 * scale).clamp(0.0, 520 * scale);
+              final size = box.maxWidth.clamp(0.0, limit);
               return Container(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(24 * scale),

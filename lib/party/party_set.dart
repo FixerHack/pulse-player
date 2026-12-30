@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/atomic_file.dart';
 import '../core/paths.dart';
 import '../data/db.dart';
 import '../data/library.dart';
@@ -226,7 +227,7 @@ class PartyStore extends ChangeNotifier {
   Future<void> save(PartySet s) async {
     s.updatedAt = DateTime.now();
     final f = File(p.join(setsDir.path, '${s.id}.json'));
-    await f.writeAsString(const JsonEncoder.withIndent(' ').convert(s.toJson()));
+    await writeAtomic(f.path, const JsonEncoder.withIndent(' ').convert(s.toJson()));
     notifyListeners();
   }
 
@@ -276,7 +277,8 @@ class PartyStore extends ChangeNotifier {
   }
 
   Future<void> _saveSounds() async {
-    await _soundsIndex.writeAsString(
+    await writeAtomic(
+      _soundsIndex.path,
       jsonEncode({
         'custom': sounds.where((s) => !s.builtIn).map((s) => s.toJson()).toList(),
         'pads': pads,

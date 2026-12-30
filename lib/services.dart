@@ -22,6 +22,7 @@ import 'sync/exchange.dart';
 import 'sync/sync_service.dart';
 import 'ui/accent.dart';
 import 'ui/nav.dart';
+import 'video/video_service.dart';
 
 /// Усі сервіси застосунку. Створюються один раз при старті.
 class Services {
@@ -36,6 +37,7 @@ class Services {
   late final AccentController accent;
   late final Analyzer analyzer;
   late final OnlineService online;
+  late final VideoService video;
   late final SystemIntegration system;
   late final DiscordPresence discord;
   late final LibraryExchange exchange;
@@ -64,14 +66,18 @@ class Services {
     step('плеєр');
     smtc = Smtc(player)..init();
     tools = ToolsManager(settings);
-    downloader = Downloader(tools, importer, library, settings);
+    downloader = Downloader(tools, importer, library, settings)..inUse = player.isLoaded;
     accent = AccentController(player, settings);
     if (settings.analysisVersion < Analyzer.version) {
       await library.resetAnalysis();
       settings.update((s) => s.analysisVersion = Analyzer.version);
     }
-    analyzer = Analyzer(library, tools, settings);
+    analyzer = Analyzer(library, tools, settings)..paused = () => downloader.busy;
+    downloader.addListener(() {
+      if (!downloader.busy) analyzer.kick();
+    });
     online = OnlineService(library, settings);
+    video = VideoService(player, settings, tools);
     system = SystemIntegration(player, library, importer, settings);
     discord = DiscordPresence(player, settings);
     exchange = LibraryExchange(library, settings);
@@ -107,11 +113,11 @@ class Services {
     }
     // Одноразово замінюємо дрібні мініатюри YouTube на якісні обкладинки.
     if (!settings.coversUpgraded) {
-      online
-          .upgradeYoutubeCovers()
-          // Позначаємо як зроблене лише якщо щось справді оновилось (інакше спробуємо наступного запуску).
+      // Не одразу: на старті важливіші плавний інтерфейс і звук.
+      Future<int>.delayed(const Duration(seconds: 20), online.upgradeYoutubeCovers)
+          // Без мережі спробуємо наступного запуску.
           .then((n) {
-            if (n > 0) settings.update((s) => s.coversUpgraded = true);
+            if (n > 0 || online.coversReached) settings.update((s) => s.coversUpgraded = true);
           })
           .catchError((Object e) => debugPrint('cover upgrade failed: $e'));
     }

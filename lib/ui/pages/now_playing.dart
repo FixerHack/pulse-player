@@ -1,20 +1,19 @@
-import 'dart:io';
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../../analysis/dsp.dart';
-import '../../core/paths.dart';
 import '../../data/library.dart';
 import '../../services.dart';
 import '../audio_panel.dart';
 import '../nav.dart';
 import '../theme.dart';
+import '../widgets/blurred_cover.dart';
 import '../widgets/common.dart';
 import '../widgets/lyrics_view.dart';
 import '../widgets/player_bar.dart';
 import '../widgets/queue_panel.dart';
+import '../widgets/video_stage.dart';
 import '../widgets/visualizer.dart';
+import 'artist_page.dart';
 
 /// Повноекранний режим: велика обкладинка на розмитому фоні, візуалізатор,
 /// праворуч — текст пісні або черга.
@@ -24,28 +23,16 @@ class NowPlayingView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([app.player, app.library, app.nav, app.analyzer.analyzed]),
+      listenable: Listenable.merge([app.player, app.library, app.nav, app.settings, app.analyzer.analyzed]),
       builder: (context, _) {
         final c = context.c;
         final s = app.player.current;
-        final coverPath = AppPaths.cover(s?.coverFile);
         final spec = s == null ? null : app.analyzer.spec(s);
         return Stack(
           fit: StackFit.expand,
           children: [
             ColoredBox(color: c.bg),
-            if (coverPath != null)
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 600),
-                child: ImageFiltered(
-                  key: ValueKey(coverPath),
-                  imageFilter: ImageFilter.blur(sigmaX: 80, sigmaY: 80, tileMode: TileMode.decal),
-                  child: Opacity(
-                    opacity: 0.55,
-                    child: Image.file(File(coverPath), fit: BoxFit.cover, cacheWidth: 200),
-                  ),
-                ),
-              ),
+            BlurredCover(s?.coverFile, opacity: 0.55),
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -78,23 +65,27 @@ class NowPlayingView extends StatelessWidget {
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Container(
-                                      decoration: const BoxDecoration(
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Color(0x80000000),
-                                            blurRadius: 60,
-                                            offset: Offset(0, 20),
+                                    VideoStage(
+                                      size: size,
+                                      maxWidth: cons.maxWidth - 80,
+                                      child: Container(
+                                        decoration: const BoxDecoration(
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Color(0x80000000),
+                                              blurRadius: 60,
+                                              offset: Offset(0, 20),
+                                            ),
+                                          ],
+                                        ),
+                                        child: Hero(
+                                          tag: 'np-cover',
+                                          child: Cover(
+                                            s.coverFile,
+                                            size: size,
+                                            radius: 16,
+                                            seed: s.album.isEmpty ? s.id : s.album,
                                           ),
-                                        ],
-                                      ),
-                                      child: Hero(
-                                        tag: 'np-cover',
-                                        child: Cover(
-                                          s.coverFile,
-                                          size: size,
-                                          radius: 16,
-                                          seed: s.album.isEmpty ? s.id : s.album,
                                         ),
                                       ),
                                     ),
@@ -119,7 +110,7 @@ class NowPlayingView extends StatelessWidget {
                                           GestureDetector(
                                             onTap: s.artist.isEmpty
                                                 ? null
-                                                : () => app.nav.go(ArtistRoute(s.artist)),
+                                                : () => openArtist(context, s.artist),
                                             child: Text(
                                               [displayArtist(s), if (s.album.isNotEmpty) s.album].join(' — '),
                                               textAlign: TextAlign.center,
@@ -151,6 +142,7 @@ class NowPlayingView extends StatelessWidget {
                                                 active: app.settings.eqEnabled,
                                                 onTap: () => showAudioPanel(context),
                                               ),
+                                              const VideoToggle(),
                                               const SizedBox(width: 6),
                                               IconBtn(
                                                 Icons.shuffle_rounded,

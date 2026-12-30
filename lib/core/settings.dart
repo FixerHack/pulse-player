@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'atomic_file.dart';
 import 'paths.dart';
 
 enum AppThemeMode { dark, light, system }
@@ -39,6 +40,10 @@ class Settings extends ChangeNotifier {
   bool analyzeTracks = true;
   int analysisVersion = 0;
   bool waveformSeekbar = true;
+
+  /// Відео в плеєрі замість обкладинки, якщо воно є.
+  /// Відео вмикає сама людина: без цього його не шукаємо й не завантажуємо.
+  bool showVideo = false;
   bool fetchLyrics = true;
   bool findReplacements = true;
   bool coversUpgraded = false;
@@ -83,6 +88,7 @@ class Settings extends ChangeNotifier {
       analyzeTracks = j['analyzeTracks'] as bool? ?? analyzeTracks;
       analysisVersion = j['analysisVersion'] as int? ?? 0;
       waveformSeekbar = j['waveformSeekbar'] as bool? ?? waveformSeekbar;
+      showVideo = j['videoOn'] as bool? ?? showVideo;
       fetchLyrics = j['fetchLyrics'] as bool? ?? fetchLyrics;
       findReplacements = j['findReplacements'] as bool? ?? findReplacements;
       coversUpgraded = j['coversUpgraded'] as bool? ?? coversUpgraded;
@@ -120,6 +126,7 @@ class Settings extends ChangeNotifier {
       'analyzeTracks': analyzeTracks,
       'analysisVersion': analysisVersion,
       'waveformSeekbar': waveformSeekbar,
+      'videoOn': showVideo,
       'fetchLyrics': fetchLyrics,
       'findReplacements': findReplacements,
       'coversUpgraded': coversUpgraded,
@@ -136,10 +143,15 @@ class Settings extends ChangeNotifier {
       'windowMaximized': windowMaximized,
       'miniBounds': miniBounds,
     };
-    await File(AppPaths.settingsFile()).writeAsString(const JsonEncoder.withIndent('  ').convert(j));
+    final text = const JsonEncoder.withIndent('  ').convert(j);
+    _writing = _writing.then((_) => writeAtomic(AppPaths.settingsFile(), text)).catchError((Object e) {
+      debugPrint('settings save failed: $e');
+    });
+    await _writing;
   }
 
   Timer? _saveTimer;
+  Future<void> _writing = Future.value();
 
   void update(void Function(Settings s) change) {
     change(this);

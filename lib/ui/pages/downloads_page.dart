@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/format.dart';
 import '../../core/settings.dart';
 import '../../download/downloader.dart';
 import '../../core/platform.dart';
 import '../../services.dart';
 import '../nav.dart';
 import '../theme.dart';
+import '../dialogs.dart';
 import '../widgets/common.dart';
+import 'online_search.dart';
 
 class DownloadsPage extends StatefulWidget {
   const DownloadsPage({super.key});
@@ -26,14 +29,35 @@ class _DownloadsPageState extends State<DownloadsPage> {
     super.initState();
     _takePending();
     app.nav.addListener(_takePending);
+    _url.addListener(_onText);
+  }
+
+  /// У полі не посилання, а назва — шукаємо в інтернеті.
+  String _query = '';
+
+  bool _hasText = false;
+
+  void _onText() {
+    final t = _url.text.trim();
+    final q = t.length < 2 || Downloader.extractUrl(t) != null || t.contains('://') ? '' : t;
+    // Для вставленого посилання пошуку немає, але кнопка очищення має з'явитися.
+    if (q == _query && t.isNotEmpty == _hasText) return;
+    setState(() {
+      _query = q;
+      _hasText = t.isNotEmpty;
+    });
   }
 
   void _takePending() {
     final u = app.nav.pendingUrl;
     if (u != null) {
+      final start = app.nav.pendingStart;
       app.nav.pendingUrl = null;
+      app.nav.pendingStart = false;
       _url.text = u;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) start ? _submit() : _focus.requestFocus();
+      });
     }
   }
 
@@ -46,17 +70,18 @@ class _DownloadsPageState extends State<DownloadsPage> {
   }
 
   Future<void> _submit() async {
-    final u = _url.text.trim();
-    if (u.isEmpty) {
-      final clip = (await Clipboard.getData('text/plain'))?.text?.trim();
-      if (clip != null && Downloader.looksLikeUrl(clip)) _url.text = clip;
-      if (_url.text.isEmpty) return;
+    if (_url.text.trim().isEmpty) {
+      final clip = Downloader.extractUrl((await Clipboard.getData('text/plain'))?.text);
+      if (clip == null || !mounted) return;
+      _url.text = clip;
     }
-    final text = _url.text.trim();
+    // Назва: результати пошуку вже показані нижче.
+    if (_query.isNotEmpty) return;
+    final text = Downloader.extractUrl(_url.text) ?? _url.text.trim();
     bool? whole;
     if (Downloader.hasPlaylistChoice(text)) {
       whole = await _askPlaylist(Downloader.isRadioMix(text));
-      if (whole == null) return;
+      if (whole == null || !mounted) return;
     }
     _url.clear();
     await app.downloader.addUrl(text, format: _format, wholePlaylist: whole);
@@ -96,7 +121,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
             SliverToBoxAdapter(
               child: PageTitle(
                 'Завантаження',
-                subtitle: 'YouTube, SoundCloud, Bandcamp, Mixcloud та ще сотні сайтів',
+                subtitle: 'YouTube, SoundCloud, Spotify, Bandcamp та ще сотні сайтів',
               ),
             ),
             SliverToBoxAdapter(
@@ -112,6 +137,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   child: Flex(
                     // Телефон: поле, формат і кнопка — одне під одним.
                     direction: isCompact(context) ? Axis.vertical : Axis.horizontal,
+                    mainAxisSize: isCompact(context) ? MainAxisSize.min : MainAxisSize.max,
                     crossAxisAlignment: isCompact(context)
                         ? CrossAxisAlignment.stretch
                         : CrossAxisAlignment.center,
@@ -124,8 +150,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
                           autofocus: !isCompact(context),
                           onSubmitted: (_) => _submit(),
                           decoration: InputDecoration(
-                            hintText: 'Вставте посилання на трек або плейлист…',
-                            prefixIcon: Icon(Icons.link_rounded, size: 18, color: c.text3),
+                            hintText: 'Назва пісні або посилання…',
+                            prefixIcon: Icon(
+                              _query.isEmpty ? Icons.link_rounded : Icons.search_rounded,
+                              size: 18,
+                              color: c.text3,
+                            ),
+                            suffixIcon: _url.text.isEmpty
+                                ? null
+                                : IconBtn(Icons.close_rounded, size: 16, onTap: _url.clear),
                           ),
                         ),
                       ),
@@ -138,12 +171,13 @@ class _DownloadsPageState extends State<DownloadsPage> {
                         },
                       ),
                       const SizedBox(width: 12, height: 10),
-                      PillButton(
-                        label: d.analyzing ? 'Аналіз…' : 'Завантажити',
-                        icon: Icons.download_rounded,
-                        primary: true,
-                        onTap: d.analyzing ? null : _submit,
-                      ),
+                      if (_query.isEmpty)
+                        PillButton(
+                          label: d.analyzing ? 'Аналіз…' : 'Завантажити',
+                          icon: Icons.download_rounded,
+                          primary: true,
+                          onTap: d.analyzing ? null : _submit,
+                        ),
                     ],
                   ),
                 ),
@@ -156,6 +190,8 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   child: Text(d.analyzeInfo!, style: TextStyle(color: c.accent, fontSize: 13)),
                 ),
               ),
+            if (d.restoring || d.restoreInfo != null || d.clipSongs.isNotEmpty)
+              SliverToBoxAdapter(child: _RestoreCard(d)),
             for (final g in _playlistGroups(d)) SliverToBoxAdapter(child: _PlaylistProgress(group: g)),
             if (d.analyzeError != null)
               SliverToBoxAdapter(
@@ -168,13 +204,17 @@ class _DownloadsPageState extends State<DownloadsPage> {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(hpad(context) + 4, 6, hpad(context), 12),
                 child: Text(
-                  'Підказка: просто натисніть Ctrl+V будь-де у плеєрі, щоб вставити посилання. '
+                  '${isDesktop ? 'Ctrl+V будь-де у плеєрі вставляє посилання. ' : 'Посилання можна надіслати сюди кнопкою «Поділитися» в YouTube, SoundCloud чи Spotify. '}'
+                  'Для Spotify Pulse бере назви треків і знаходить їх на YouTube Music. '
                   'Завантажуйте лише те, на що маєте право.',
                   style: TextStyle(color: c.text3, fontSize: 12),
                 ),
               ),
             ),
-            if (d.jobs.isEmpty)
+            if (_query.isNotEmpty) SliverToBoxAdapter(child: OnlineSearchView(query: _query)),
+            if (d.jobs.isEmpty && _query.isNotEmpty)
+              const SliverToBoxAdapter(child: SizedBox(height: 8))
+            else if (d.jobs.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyState(
@@ -239,16 +279,27 @@ class _DownloadsPageState extends State<DownloadsPage> {
       SliverToBoxAdapter(
         child: Padding(
           padding: EdgeInsets.fromLTRB(hpad(context), 18, hpad(context) - 8, 6),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 10,
             children: [
-              Icon(icon, size: 18, color: color ?? c.accent),
-              const SizedBox(width: 8),
-              Text(
-                '$title · ${jobs.length}',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: c.text),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 18, color: color ?? c.accent),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$title · ${jobs.length}',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: c.text),
+                  ),
+                ],
               ),
-              const Spacer(),
-              ...actions,
+              // На телефоні кнопки переходять на другий рядок (і прокручуються, якщо шрифт великий).
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              ),
             ],
           ),
         ),
@@ -272,23 +323,25 @@ class _FormatPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.c;
-    return PopupMenuButton<DownloadFormat>(
-      initialValue: value,
-      onSelected: onChanged,
-      tooltip: 'Формат',
-      itemBuilder: (_) => [
-        for (final f in DownloadFormat.values) PopupMenuItem(value: f, height: 36, child: Text(f.label)),
-      ],
-      child: Container(
-        height: 38,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(8)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(value.label, style: TextStyle(fontSize: 13, color: c.text)),
-            Icon(Icons.expand_more_rounded, size: 18, color: c.text2),
-          ],
+    return OwnNode(
+      child: PopupMenuButton<DownloadFormat>(
+        initialValue: value,
+        onSelected: onChanged,
+        tooltip: 'Формат',
+        itemBuilder: (_) => [
+          for (final f in DownloadFormat.values) PopupMenuItem(value: f, height: 36, child: Text(f.label)),
+        ],
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(8)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(value.label, style: TextStyle(fontSize: 13, color: c.text)),
+              Icon(Icons.expand_more_rounded, size: 18, color: c.text2),
+            ],
+          ),
         ),
       ),
     );
@@ -329,6 +382,18 @@ class _JobRow extends StatelessWidget {
               children: [
                 song != null
                     ? Cover(song.coverFile, size: 44, radius: 6, seed: song.id)
+                    : job.thumbnail != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.network(
+                          job.thumbnail!,
+                          width: 44,
+                          height: 44,
+                          cacheHeight: 132,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Cover(null, size: 44, radius: 0, seed: job.title),
+                        ),
+                      )
                     : Container(
                         width: 44,
                         height: 44,
@@ -341,7 +406,7 @@ class _JobRow extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        job.title ?? job.url,
+                        [if (job.artist?.isNotEmpty ?? false) job.artist!, job.title ?? job.url].join(' — '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: c.text),
@@ -439,6 +504,12 @@ class _PlaylistProgress extends StatelessWidget {
           (a, j) => a + (j.status == DownloadStatus.done ? 1 : (j.isActive ? j.progress * 0.95 : 0)),
         ) /
         total;
+    final compact = isCompact(context);
+    final open = PillButton(label: 'Відкрити', onTap: () => app.nav.go(PlaylistRoute(group.playlistId)));
+    final cancel = PillButton(
+      label: 'Скасувати все',
+      onTap: () => app.downloader.cancelPlaylist(group.playlistId),
+    );
     return Padding(
       padding: EdgeInsets.fromLTRB(hpad(context), 8, hpad(context), 4),
       child: Container(
@@ -458,6 +529,8 @@ class _PlaylistProgress extends StatelessWidget {
                 children: [
                   Text(
                     'Плейлист «${group.name}»',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontWeight: FontWeight.w600, color: c.text),
                   ),
                   const SizedBox(height: 4),
@@ -475,13 +548,87 @@ class _PlaylistProgress extends StatelessWidget {
                       backgroundColor: c.surface2,
                     ),
                   ),
+                  // Телефон: поруч із кнопками тексту не лишилося б місця.
+                  if (compact) ...[
+                    const SizedBox(height: 12),
+                    Wrap(spacing: 8, runSpacing: 8, children: [open, cancel]),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: 12),
-            PillButton(label: 'Відкрити', onTap: () => app.nav.go(PlaylistRoute(group.playlistId))),
-            const SizedBox(width: 8),
-            PillButton(label: 'Скасувати все', onTap: () => app.downloader.cancelPlaylist(group.playlistId)),
+            if (!compact) ...[const SizedBox(width: 12), open, const SizedBox(width: 8), cancel],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Заміна звуку з відео студійними записами.
+class _RestoreCard extends StatelessWidget {
+  const _RestoreCard(this.d);
+  final Downloader d;
+
+  Future<void> _start(BuildContext context, int n) async {
+    final ok = await confirm(
+      context,
+      title: 'Замінити звук із відео?',
+      text:
+          'Pulse перевірить ${tracksCount(n)} з YouTube. Для тих, що скачані з кліпів, він знайде студійний '
+          'запис із квадратною обкладинкою і замінить ним файл. Старий файл буде видалено.\n\n'
+          'Плейлисти, «улюблене» та історія збережуться. Якщо надійного збігу немає, трек лишиться як є.',
+      action: 'Замінити',
+    );
+    if (ok) await d.restoreAudio();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final n = d.clipSongs.length;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hpad(context), 4, hpad(context), 8),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: c.border),
+        ),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 16,
+          runSpacing: 12,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Студійні версії замість звуку з відео',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.text),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    d.restoring
+                        ? 'Перевірено ${d.restoreDone} з ${d.restoreTotal}…'
+                        : d.restoreInfo ??
+                              'Можна перевірити ${tracksCount(n)}: без вступів і з обкладинкою альбому',
+                    style: TextStyle(fontSize: 12.5, height: 1.35, color: c.text2),
+                  ),
+                ],
+              ),
+            ),
+            if (d.restoring)
+              PillButton(label: 'Зупинити', icon: Icons.stop_rounded, onTap: d.stopRestore)
+            else if (n > 0)
+              PillButton(
+                label: 'Знайти й замінити',
+                icon: Icons.album_rounded,
+                onTap: () => _start(context, n),
+              ),
           ],
         ),
       ),

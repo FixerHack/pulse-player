@@ -7,6 +7,7 @@ import '../../data/library.dart';
 import '../../services.dart';
 import '../nav.dart';
 import '../theme.dart';
+import '../pages/artist_page.dart';
 import 'common.dart';
 import '../audio_panel.dart';
 import 'track_actions.dart';
@@ -27,7 +28,7 @@ class PlayerBar extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: ListenableBuilder(
-        listenable: Listenable.merge([app.player, app.library, app.nav]),
+        listenable: Listenable.merge([app.player, app.library, app.nav, app.settings]),
         builder: (context, _) => Row(
           children: [
             // Без const: віджети мають перебудовуватися разом з ListenableBuilder.
@@ -63,11 +64,13 @@ class _NowPlayingInfo extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
             onTap: () => app.nav.setNowPlaying(!app.nav.nowPlayingOpen),
-            child: Tooltip(
-              message: 'Відкрити плеєр на весь екран',
-              child: Hero(
-                tag: 'np-cover',
-                child: Cover(s.coverFile, size: 56, radius: 8, seed: s.album.isEmpty ? s.id : s.album),
+            child: OwnNode(
+              child: Tooltip(
+                message: 'Відкрити плеєр на весь екран',
+                child: Hero(
+                  tag: 'np-cover',
+                  child: Cover(s.coverFile, size: 56, radius: 8, seed: s.album.isEmpty ? s.id : s.album),
+                ),
               ),
             ),
           ),
@@ -90,7 +93,9 @@ class _NowPlayingInfo extends StatelessWidget {
                 MouseRegion(
                   cursor: s.artist.isEmpty ? MouseCursor.defer : SystemMouseCursors.click,
                   child: GestureDetector(
-                    onTap: s.artist.isEmpty ? null : () => app.nav.go(ArtistRoute(s.artist)),
+                    onTap: s.artist.isEmpty
+                        ? null
+                        : () => openArtist(context, s.artist, const Offset(90, 700)),
                     child: Text(
                       displayArtist(s),
                       maxLines: 1,
@@ -307,13 +312,15 @@ class _SeekBarState extends State<SeekBar> {
                           elevation: 0,
                         ),
                       ),
-                      child: Slider(
-                        value: value,
-                        onChanged: total > 0 ? (v) => setState(() => _drag = v) : null,
-                        onChangeEnd: (v) {
-                          p.seek(Duration(milliseconds: (v * total).round()));
-                          setState(() => _drag = null);
-                        },
+                      child: OwnNode(
+                        child: Slider(
+                          value: value,
+                          onChanged: total > 0 ? (v) => setState(() => _drag = v) : null,
+                          onChangeEnd: (v) {
+                            p.seek(Duration(milliseconds: (v * total).round()));
+                            setState(() => _drag = null);
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -394,7 +401,9 @@ class _RightControls extends StatelessWidget {
                 p.setVolume(p.volume - e.scrollDelta.dy.sign * 0.05);
               }
             },
-            child: Slider(value: p.muted ? 0 : p.volume, onChanged: p.setVolume),
+            child: OwnNode(
+              child: Slider(value: p.muted ? 0 : p.volume, onChanged: p.setVolume),
+            ),
           ),
         ),
         const SizedBox(width: 4),

@@ -60,18 +60,21 @@ class _WaveSeekBarState extends State<WaveSeekBar> {
                 return Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    CustomPaint(
-                      size: Size(w, widget.height),
-                      painter: _WavePainter(
-                        wave: widget.wave,
-                        progress: progress,
-                        hover: _hover,
-                        played: c.accent,
-                        rest: c.text3.withValues(alpha: 0.45),
-                        hoverColor: c.text2,
-                        abA: p.abA == null || total == 0 ? null : p.abA!.inMilliseconds / total,
-                        abB: p.abB == null || total == 0 ? null : p.abB!.inMilliseconds / total,
-                        abColor: c.text,
+                    RepaintBoundary(
+                      child: CustomPaint(
+                        size: Size(w, widget.height),
+                        painter: _WavePainter(
+                          wave: widget.wave,
+                          // Округлюємо до стовпчика: частіше перемальовувати немає сенсу.
+                          progress: (progress * w / 3).round() * 3 / w,
+                          hover: _hover,
+                          played: c.accent,
+                          rest: c.text3.withValues(alpha: 0.45),
+                          hoverColor: c.text2,
+                          abA: p.abA == null || total == 0 ? null : p.abA!.inMilliseconds / total,
+                          abB: p.abB == null || total == 0 ? null : p.abB!.inMilliseconds / total,
+                          abColor: c.text,
+                        ),
                       ),
                     ),
                     if (_hover != null && total > 0)

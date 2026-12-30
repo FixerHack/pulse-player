@@ -8,6 +8,7 @@ import '../download/downloader.dart';
 import '../import/importer.dart';
 import '../services.dart';
 import 'nav.dart';
+import 'pages/artist_page.dart';
 import 'pages/party_editor.dart';
 import 'pages/party_live.dart';
 import 'pages/party_page.dart';
@@ -21,6 +22,7 @@ import 'pages/smart_page.dart';
 import 'pages/stats_page.dart';
 import 'pages/sync_page.dart';
 import 'palette.dart';
+import 'shortcuts.dart';
 import 'theme.dart';
 import 'widgets/common.dart';
 import 'widgets/player_bar.dart';
@@ -116,29 +118,23 @@ class _ShellState extends State<Shell> {
   }
 
   Future<void> _paste() async {
-    final t = (await Clipboard.getData('text/plain'))?.text?.trim();
-    if (t != null && Downloader.looksLikeUrl(t)) {
-      app.nav.pendingUrl = t;
+    final url = Downloader.extractUrl((await Clipboard.getData('text/plain'))?.text);
+    if (url != null) {
+      app.nav.pendingUrl = url;
       app.nav.go(const DownloadsRoute());
     }
-  }
-
-  bool get _typing {
-    final f = FocusManager.instance.primaryFocus;
-    return f?.context?.widget is EditableText;
   }
 
   Map<ShortcutActivator, VoidCallback> get _shortcuts {
     final p = app.player;
     return {
-      const SingleActivator(LogicalKeyboardKey.space): () {
-        if (!_typing) p.playPause();
-      },
+      const NotTypingActivator(LogicalKeyboardKey.space, includeRepeats: false): p.playPause,
       const SingleActivator(LogicalKeyboardKey.mediaPlayPause): p.playPause,
-      const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): p.next,
-      const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): p.previous,
-      const SingleActivator(LogicalKeyboardKey.arrowUp, control: true): () => p.setVolume(p.volume + 0.05),
-      const SingleActivator(LogicalKeyboardKey.arrowDown, control: true): () => p.setVolume(p.volume - 0.05),
+      const NotTypingActivator(LogicalKeyboardKey.arrowRight, control: true): p.next,
+      const NotTypingActivator(LogicalKeyboardKey.arrowLeft, control: true): p.previous,
+      const NotTypingActivator(LogicalKeyboardKey.arrowUp, control: true): () => p.setVolume(p.volume + 0.05),
+      const NotTypingActivator(LogicalKeyboardKey.arrowDown, control: true): () =>
+          p.setVolume(p.volume - 0.05),
       const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
         app.nav.setNowPlaying(false);
         _searchFocus.requestFocus();
@@ -154,9 +150,7 @@ class _ShellState extends State<Shell> {
       ),
       const SingleActivator(LogicalKeyboardKey.keyS, control: true): p.toggleShuffle,
       const SingleActivator(LogicalKeyboardKey.keyR, control: true): p.cycleRepeat,
-      const SingleActivator(LogicalKeyboardKey.keyV, control: true): () {
-        if (!_typing) _paste();
-      },
+      const NotTypingActivator(LogicalKeyboardKey.keyV, control: true): _paste,
       const SingleActivator(LogicalKeyboardKey.escape): () {
         if (app.nav.nowPlayingOpen) {
           app.nav.setNowPlaying(false);
@@ -167,7 +161,7 @@ class _ShellState extends State<Shell> {
         }
       },
       const SingleActivator(LogicalKeyboardKey.browserBack): app.nav.back,
-      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): app.nav.back,
+      const NotTypingActivator(LogicalKeyboardKey.arrowLeft, alt: true): app.nav.back,
     };
   }
 

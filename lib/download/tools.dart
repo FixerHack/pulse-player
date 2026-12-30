@@ -76,14 +76,21 @@ class ToolsManager extends ChangeNotifier {
     }
   }
 
+  /// Розпаковує під тимчасовою назвою: якщо Pulse закриють посеред розпакування,
+  /// обірваний exe не вважатиметься встановленим.
+  static void _extractTo(ArchiveFile f, String dest) {
+    final out = OutputFileStream('$dest.part');
+    f.writeContent(out);
+    out.closeSync();
+    File('$dest.part').renameSync(dest);
+  }
+
   static void _extractOne(List<String> a) {
     final input = InputFileStream(a[0]);
     try {
       for (final f in ZipDecoder().decodeStream(input).files) {
         if (f.isFile && p.basename(f.name).toLowerCase() == a[2]) {
-          final out = OutputFileStream(p.join(a[1], a[2]));
-          f.writeContent(out);
-          out.closeSync();
+          _extractTo(f, p.join(a[1], a[2]));
         }
       }
     } finally {
@@ -147,9 +154,7 @@ class ToolsManager extends ChangeNotifier {
       for (final f in archive.files) {
         final name = p.basename(f.name).toLowerCase();
         if (f.isFile && (name == 'ffmpeg.exe' || name == 'ffprobe.exe')) {
-          final out = OutputFileStream(p.join(args[1], name));
-          f.writeContent(out);
-          out.closeSync();
+          _extractTo(f, p.join(args[1], name));
         }
       }
     } finally {
@@ -168,11 +173,16 @@ class ToolsManager extends ChangeNotifier {
       }
       final total = res.contentLength ?? 0;
       var got = 0;
+      var shown = 0;
       final sink = File(tmp).openWrite();
       await for (final chunk in res.stream) {
         sink.add(chunk);
         got += chunk.length;
-        if (total > 0) _setStatus('Завантаження $label…', got / total);
+        // Файл на 100 МБ — це тисячі шматків; оновлюємо екран лише раз на відсоток.
+        if (total > 0 && got * 100 ~/ total != shown) {
+          shown = got * 100 ~/ total;
+          _setStatus('Завантаження $label…', got / total);
+        }
       }
       await sink.close();
       await File(tmp).rename(dest);

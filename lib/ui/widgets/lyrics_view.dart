@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/db.dart';
@@ -22,6 +24,7 @@ class _LyricsViewState extends State<LyricsView> {
   final _keys = <int, GlobalKey>{};
   int _active = -1;
   bool _userScrolling = false;
+  Timer? _scrollTimer;
 
   @override
   void initState() {
@@ -39,6 +42,7 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void dispose() {
     app.player.positionNotifier.removeListener(_onPosition);
+    _scrollTimer?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -54,6 +58,10 @@ class _LyricsViewState extends State<LyricsView> {
     setState(() {
       _lyrics = l;
       _loading = false;
+    });
+    // Одразу показуємо рядок, що звучить, а не початок пісні.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onPosition();
     });
   }
 
@@ -123,40 +131,44 @@ class _LyricsViewState extends State<LyricsView> {
         // Якщо користувач гортає сам — не заважаємо автопрокруткою кілька секунд.
         if (n is UserScrollNotification) {
           _userScrolling = true;
-          Future.delayed(const Duration(seconds: 4), () => _userScrolling = false);
+          _scrollTimer?.cancel();
+          _scrollTimer = Timer(const Duration(seconds: 4), () => _userScrolling = false);
         }
         return false;
       },
-      child: ListView.builder(
+      // Не ListView.builder: до непобудованого рядка неможливо прокрутити.
+      child: SingleChildScrollView(
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(20, 120, 20, 240),
-        itemCount: l.lines.length,
-        itemBuilder: (context, i) {
-          final line = l.lines[i];
-          final active = i == _active;
-          final past = i < _active;
-          return MouseRegion(
-            key: _keys.putIfAbsent(i, GlobalKey.new),
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              onTap: () => app.player.seek(line.time),
-              child: AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 250),
-                style: TextStyle(
-                  fontSize: active ? 24 : 20,
-                  height: 1.35,
-                  fontWeight: FontWeight.w700,
-                  fontFamily: 'Segoe UI Variable Text',
-                  color: active ? c.text : (past ? c.text3 : c.text2.withValues(alpha: 0.7)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(line.text.isEmpty ? '♪' : line.text),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: List.generate(l.lines.length, (i) {
+            final line = l.lines[i];
+            final active = i == _active;
+            final past = i < _active;
+            return MouseRegion(
+              key: _keys.putIfAbsent(i, GlobalKey.new),
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => app.player.seek(line.time),
+                child: AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 250),
+                  style: TextStyle(
+                    fontSize: active ? 24 : 20,
+                    height: 1.35,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Segoe UI Variable Text',
+                    color: active ? c.text : (past ? c.text3 : c.text2.withValues(alpha: 0.7)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(line.text.isEmpty ? '♪' : line.text),
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          }),
+        ),
       ),
     );
   }

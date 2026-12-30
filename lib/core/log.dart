@@ -87,10 +87,10 @@ class AppLog extends ChangeNotifier {
       _sink!.write(line);
       _written += line.length;
     }
-    // Логів буває багато (прогрес завантажень) — оновлюємо екран не частіше ніж раз на кадр.
+    // Логів буває багато (прогрес завантажень) — оновлюємо екран не частіше ніж 4 рази на секунду.
     if (!_notifyScheduled) {
       _notifyScheduled = true;
-      scheduleMicrotask(() {
+      Timer(const Duration(milliseconds: 250), () {
         _notifyScheduled = false;
         notifyListeners();
       });

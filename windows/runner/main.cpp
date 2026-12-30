@@ -71,6 +71,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  // До цього моменту Dart уже зберіг усі дані й закрив базу (_quit у main.dart).
+  // Звичайне руйнування вікна падає у flutter_windows.dll через плагін відео, і процес ще
+  // з десяток секунд висить у звіті про помилку, не даючи запустити Pulse знову.
+  ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
   return EXIT_SUCCESS;
 }

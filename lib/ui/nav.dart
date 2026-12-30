@@ -111,10 +111,17 @@ class Nav extends ChangeNotifier {
   /// Посилання, яке треба підставити на сторінці завантажень.
   String? pendingUrl;
 
+  /// Почати завантаження [pendingUrl] одразу.
+  bool pendingStart = false;
+
+  /// Зростає з кожним переходом — навіть на ту саму сторінку.
+  int moves = 0;
+
   bool get canGoBack => _history.isNotEmpty;
 
   void go(AppRoute r) {
     nowPlayingOpen = false;
+    moves++;
     if (_same(r, current)) {
       notifyListeners();
       return;
@@ -127,6 +134,7 @@ class Nav extends ChangeNotifier {
 
   void back() {
     if (_history.isEmpty) return;
+    moves++;
     current = _history.removeLast();
     notifyListeners();
   }

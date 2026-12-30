@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/platform.dart';
+
 /// Кольори застосунку. Акцент динамічний (береться з обкладинки).
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
@@ -102,6 +104,7 @@ extension AppColorsX on BuildContext {
 
 const defaultAccent = Color(0xFF9B8AFF);
 
+/// На телефоні спливне повідомлення займає ширину екрана, на комп'ютері — фіксовану.
 ThemeData buildTheme(Brightness b, Color accent) {
   final colors = b == Brightness.dark ? AppColors.dark(accent) : AppColors.light(accent);
   final base = ThemeData(
@@ -170,7 +173,7 @@ ThemeData buildTheme(Brightness b, Color accent) {
       backgroundColor: colors.surface2,
       contentTextStyle: TextStyle(color: colors.text, fontSize: 13),
       behavior: SnackBarBehavior.floating,
-      width: 420,
+      width: isAndroid ? null : 420,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
         side: BorderSide(color: colors.border),

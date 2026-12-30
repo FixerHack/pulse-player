@@ -7,6 +7,7 @@ import '../../party/party_engine.dart';
 import '../../party/party_set.dart';
 import '../../services.dart';
 import '../nav.dart';
+import '../shortcuts.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/party_widgets.dart';
@@ -45,7 +46,7 @@ class _PartyLivePageState extends State<PartyLivePage> {
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent) return KeyEventResult.ignored;
     // Не перехоплюємо введення в текстові поля.
-    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) return KeyEventResult.ignored;
+    if (isTypingText()) return KeyEventResult.ignored;
     final k = e.logicalKey;
     var pad = _fKeys.indexOf(k);
     if (pad < 0) pad = _digits.indexOf(k);
@@ -367,7 +368,7 @@ class _Volumes extends StatelessWidget {
         Icon(icon, size: 18, color: c.text3),
         const SizedBox(width: 8),
         SizedBox(width: 70, child: Text(label, style: TextStyle(color: c.text2, fontSize: 13))),
-        Expanded(child: Slider(value: v, onChanged: on)),
+        Expanded(child: OwnNode(child: Slider(value: v, onChanged: on))),
         SizedBox(width: 40, child: Text('${(v * 100).round()}%', style: TextStyle(color: c.text3, fontSize: 12))),
       ],
     );

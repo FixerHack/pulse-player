@@ -10,6 +10,7 @@ import '../../services.dart';
 import '../dialogs.dart';
 import '../nav.dart';
 import '../theme.dart';
+import '../pages/artist_page.dart';
 import 'common.dart';
 
 /// Пункт меню: на комп'ютері — випадне меню, на телефоні — нижня шторка.
@@ -140,7 +141,7 @@ Future<void> showTrackMenu(
       MenuAction(
         Icons.person_outline_rounded,
         'Перейти до виконавця',
-        () => app.nav.go(ArtistRoute(single.artist)),
+        () => openArtist(context, single.artist, position),
       ),
     if (single != null)
       MenuAction(Icons.edit_outlined, 'Редагувати…', () => editSongDialog(context, single))

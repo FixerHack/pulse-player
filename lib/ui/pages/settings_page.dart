@@ -97,6 +97,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _Section('Вигляд', [
               _Row(
                 title: 'Тема',
+                wide: true,
                 child: SegmentedButton<AppThemeMode>(
                   showSelectedIcon: false,
                   style: SegmentedButton.styleFrom(
@@ -304,6 +305,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) => s.update((x) => x.waveformSeekbar = v),
                   ),
                 ),
+                _Row(
+                  title: 'Шукати й показувати відео в плеєрі',
+                  child: Switch(value: s.showVideo, onChanged: (v) => s.update((x) => x.showVideo = v)),
+                ),
               ]),
             ),
             ListenableBuilder(
@@ -430,7 +435,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ]),
             Padding(
               padding: EdgeInsets.fromLTRB(hpad(context), 24, hpad(context), 0),
-              child: Text('Pulse 0.4.2', style: TextStyle(color: c.text3, fontSize: 12)),
+              child: Text('Pulse $appVersion', style: TextStyle(color: c.text3, fontSize: 12)),
             ),
           ],
         );
@@ -489,20 +494,34 @@ class _Section extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.title, this.subtitle, required this.child, this.subtitleColor});
+  const _Row({
+    required this.title,
+    this.subtitle,
+    required this.child,
+    this.subtitleColor,
+    this.wide = false,
+  });
   final String title;
   final String? subtitle;
   final Color? subtitleColor;
   final Widget child;
 
+  /// На телефоні широкий елемент стає під назвою.
+  final bool wide;
+
   @override
   Widget build(BuildContext context) {
     final c = context.c;
+    final below = wide && isCompact(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-      child: Row(
+      padding: EdgeInsets.symmetric(horizontal: isCompact(context) ? 14 : 20, vertical: 14),
+      child: Flex(
+        direction: below ? Axis.vertical : Axis.horizontal,
+        mainAxisSize: below ? MainAxisSize.min : MainAxisSize.max,
+        crossAxisAlignment: below ? CrossAxisAlignment.start : CrossAxisAlignment.center,
         children: [
-          Expanded(
+          Flexible(
+            fit: below ? FlexFit.loose : FlexFit.tight,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -517,7 +536,7 @@ class _Row extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 16, height: 10),
           child,
         ],
       ),

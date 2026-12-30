@@ -8,6 +8,7 @@ import '../../import/importer.dart';
 import '../../services.dart';
 import '../dialogs.dart';
 import '../nav.dart';
+import '../pages/artist_page.dart';
 import '../pages/party_editor.dart';
 import '../pages/party_live.dart';
 import '../pages/party_page.dart';
@@ -21,12 +22,53 @@ import '../pages/stats_page.dart';
 import '../pages/sync_page.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import '../widgets/track_actions.dart';
 import 'mobile_now_playing.dart';
 
 /// Телефонна оболонка: сторінка, міні-плеєр і нижня навігація.
-class MobileShell extends StatelessWidget {
+class MobileShell extends StatefulWidget {
   const MobileShell({super.key});
+
+  @override
+  State<MobileShell> createState() => _MobileShellState();
+}
+
+class _MobileShellState extends State<MobileShell> {
+  AppRoute? _pageFor;
+  Widget? _cached;
+  int _moves = app.nav.moves;
+
+  @override
+  void initState() {
+    super.initState();
+    app.nav.addListener(_onNav);
+  }
+
+  @override
+  void dispose() {
+    app.nav.removeListener(_onNav);
+    super.dispose();
+  }
+
+  /// Перехід міг статися з повноекранного плеєра — закриваємо все, що лежить поверх сторінки.
+  void _onNav() {
+    if (_moves == app.nav.moves) return;
+    _moves = app.nav.moves;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  /// Той самий екземпляр віджета — Flutter не перебудовує сторінку, коли змінилося щось інше.
+  Widget _currentPage(BuildContext context, AppRoute r) {
+    if (!identical(r, _pageFor)) {
+      _pageFor = r;
+      _cached = KeyedSubtree(
+        key: ValueKey(r),
+        child: RepaintBoundary(child: _page(context, r)),
+      );
+    }
+    return _cached!;
+  }
 
   static int _tabOf(AppRoute r) => switch (r) {
     HomeRoute() => 0,
@@ -63,7 +105,7 @@ class MobileShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([app.nav, app.settings, app.downloader]),
+      listenable: Listenable.merge([app.nav, app.settings]),
       builder: (context, _) {
         final c = context.c;
         final nav = app.nav;
@@ -109,7 +151,7 @@ class MobileShell extends StatelessWidget {
                     Expanded(
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 180),
-                        child: KeyedSubtree(key: ValueKey(nav.current), child: _page(context, nav.current)),
+                        child: _currentPage(context, nav.current),
                       ),
                     ),
                   ],
@@ -140,10 +182,14 @@ class MobileShell extends StatelessWidget {
                       label: 'Бібліотека',
                     ),
                     NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: app.downloader.activeCount > 0,
-                        label: Text('${app.downloader.activeCount}'),
-                        child: const Icon(Icons.download_outlined),
+                      icon: Select<int>(
+                        listenable: app.downloader,
+                        selector: () => app.downloader.activeCount,
+                        builder: (_, n) => Badge(
+                          isLabelVisible: n > 0,
+                          label: Text('$n'),
+                          child: const Icon(Icons.download_outlined),
+                        ),
                       ),
                       selectedIcon: const Icon(Icons.download_rounded),
                       label: 'Завантаження',
@@ -263,17 +309,19 @@ class MobileMiniPlayer extends StatelessWidget {
                   ),
                 ),
                 // Тонка смужка прогресу внизу.
-                ValueListenableBuilder<Duration>(
-                  valueListenable: p.positionNotifier,
-                  builder: (context, pos, _) {
-                    final total = p.duration.inMilliseconds > 0 ? p.duration.inMilliseconds : s.durationMs;
-                    return LinearProgressIndicator(
-                      value: total > 0 ? (pos.inMilliseconds / total).clamp(0.0, 1.0) : 0,
-                      minHeight: 2,
-                      color: c.text,
-                      backgroundColor: c.text3.withValues(alpha: 0.2),
-                    );
-                  },
+                RepaintBoundary(
+                  child: ValueListenableBuilder<Duration>(
+                    valueListenable: p.positionNotifier,
+                    builder: (context, pos, _) {
+                      final total = p.duration.inMilliseconds > 0 ? p.duration.inMilliseconds : s.durationMs;
+                      return LinearProgressIndicator(
+                        value: total > 0 ? (pos.inMilliseconds / total).clamp(0.0, 1.0) : 0,
+                        minHeight: 2,
+                        color: c.text,
+                        backgroundColor: c.text3.withValues(alpha: 0.2),
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
@@ -316,29 +364,35 @@ class _MobileSearchState extends State<_MobileSearch> {
             decoration: InputDecoration(
               hintText: 'Треки, виконавці, альбоми — і в інтернеті',
               prefixIcon: Icon(Icons.search_rounded, color: c.text3),
-              suffixIcon: _ctl.text.isEmpty
-                  ? null
-                  : IconBtn(
-                      Icons.close_rounded,
-                      size: 18,
-                      onTap: () {
-                        _ctl.clear();
-                        app.nav.setQuery('', navigate: false);
-                        setState(() {});
-                      },
-                    ),
+              suffixIcon: ValueListenableBuilder(
+                valueListenable: _ctl,
+                builder: (_, v, _) => v.text.isEmpty
+                    ? const SizedBox.shrink()
+                    : IconBtn(
+                        Icons.close_rounded,
+                        size: 18,
+                        onTap: () {
+                          _ctl.clear();
+                          app.nav.setQuery('', navigate: false);
+                        },
+                      ),
+              ),
               contentPadding: const EdgeInsets.symmetric(vertical: 14),
             ),
           ),
         ),
         Expanded(
-          child: app.nav.query.trim().isEmpty
-              ? const EmptyState(
-                  icon: Icons.manage_search_rounded,
-                  title: 'Що послухаємо?',
-                  text: 'Шукайте у своїй бібліотеці, на YouTube Music і SoundCloud.\nЗнайдене онлайн качається одним дотиком.',
-                )
-              : const SearchPage(),
+          child: Select<bool>(
+            listenable: app.nav,
+            selector: () => app.nav.query.trim().isEmpty,
+            builder: (context, empty) => empty
+                ? const EmptyState(
+                    icon: Icons.manage_search_rounded,
+                    title: 'Що послухаємо?',
+                    text: 'Шукайте у своїй бібліотеці, на YouTube Music і SoundCloud.\nЗнайдене онлайн качається одним дотиком.',
+                  )
+                : const SearchPage(),
+          ),
         ),
       ],
     );

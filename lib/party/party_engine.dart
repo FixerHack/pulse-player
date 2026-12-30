@@ -5,16 +5,39 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 import '../audio/player_engine.dart';
+import '../audio/volume.dart';
 import '../core/log.dart';
 import '../core/paths.dart';
 import '../data/db.dart';
 import 'party_set.dart';
 
+/// mpv лише для звуку (вбудовані обкладинки не декодуємо).
+mk.Player _audioOnlyPlayer() {
+  final p = mk.Player(configuration: const mk.PlayerConfiguration(logLevel: mk.MPVLogLevel.error));
+  (p.platform as mk.NativePlayer).setProperty('vid', 'no');
+  return p;
+}
+
 /// Одна «дека» (окремий mpv) — дві потрібні для crossfade між треками.
 class _Deck {
   _Deck(this.name);
   final String name;
-  final mk.Player p = mk.Player(configuration: const mk.PlayerConfiguration(logLevel: mk.MPVLogLevel.error));
+
+  /// Плеєр створюється з першим треком сету: п'ять зайвих mpv при кожному запуску
+  /// застосунку помітно гальмували старт на телефоні.
+  late final mk.Player p = _create();
+  bool created = false;
+
+  /// Змінюється з кожним запуском і зупинкою: запуск, який ще чекає на mpv, бачить, що він уже зайвий.
+  int token = 0;
+  void Function(_Deck d)? onCreated;
+
+  mk.Player _create() {
+    created = true;
+    final player = _audioOnlyPlayer();
+    scheduleMicrotask(() => onCreated?.call(this));
+    return player;
+  }
 
   SetBlock? block;
   Song? song;
@@ -27,6 +50,7 @@ class _Deck {
   int _rampStart = 0, _rampMs = 0;
   VoidCallback? _onRampDone;
 
+  double? lastVolume;
   int lastPosMs = 0;
   final Set<int> firedCues = {};
 
@@ -65,7 +89,10 @@ class PartyEngine extends ChangeNotifier {
   final PlayerEngine player;
 
   final _decks = [_Deck('A'), _Deck('B')];
-  final _fx = List.generate(3, (_) => mk.Player(configuration: const mk.PlayerConfiguration(logLevel: mk.MPVLogLevel.error)));
+  List<mk.Player>? _fxPlayers;
+
+  /// Плеєри звукових ефектів; порожньо, поки жодного ефекту не вмикали.
+  List<mk.Player> get _fx => _fxPlayers ?? const [];
   int _fxNext = 0;
   final List<mk.Player> _pausedFx = [];
 
@@ -85,6 +112,7 @@ class PartyEngine extends ChangeNotifier {
   int _clock = 0;
   int? _lastTick;
   Timer? _ticker;
+  int _run = 0;
 
   /// Дедлайни поточного блоку за годинником сету.
   int? _blockEndsAt;
@@ -148,10 +176,12 @@ class PartyEngine extends ChangeNotifier {
 
   Future<void> init() async {
     for (final d in _decks) {
-      d.p.stream.completed.listen((done) {
-        if (done && d.active && running && !paused) _onDeckCompleted(d);
-      });
-      d.p.stream.error.listen((e) => AppLog.w('party', 'дека ${d.name}: $e'));
+      d.onCreated = (d) {
+        d.p.stream.completed.listen((done) {
+          if (done && d.active && running && !paused) _onDeckCompleted(d);
+        });
+        d.p.stream.error.listen((e) => AppLog.w('party', 'дека ${d.name}: $e'));
+      };
     }
   }
 
@@ -159,6 +189,7 @@ class PartyEngine extends ChangeNotifier {
 
   Future<void> start(PartySet s, {int from = 0}) async {
     await stopNow();
+    _run++;
     set = s;
     phase = PartyPhase.running;
     paused = false;
@@ -244,12 +275,12 @@ class PartyEngine extends ChangeNotifier {
         _applyDeckVolume(d);
       }
       for (final f in fx) {
-        await f.setVolume(pow(fxVolume * k, 2) * 100);
+        await f.setVolume(mpvVolumeFor(fxVolume, factor: k));
       }
     }
     await stopNow();
     for (final f in _fx) {
-      await f.setVolume(pow(fxVolume, 2) * 100);
+      await f.setVolume(mpvVolumeFor(fxVolume));
     }
   }
 
@@ -268,7 +299,8 @@ class PartyEngine extends ChangeNotifier {
     _ticker = null;
     // Зупиняємо лише плеєри, у яких щось відкрито, і по черзі.
     for (final d in _decks) {
-      final had = d.p.state.playlist.medias.isNotEmpty;
+      d.token++;
+      final had = d.created && d.p.state.playlist.medias.isNotEmpty;
       d.active = false;
       d.block = null;
       d.song = null;
@@ -300,7 +332,7 @@ class PartyEngine extends ChangeNotifier {
   void setFxVolume(double v) {
     fxVolume = v.clamp(0.0, 1.0);
     for (final f in _fx) {
-      f.setVolume(pow(fxVolume, 2) * 100);
+      f.setVolume(mpvVolumeFor(fxVolume));
     }
     notifyListeners();
   }
@@ -309,10 +341,10 @@ class PartyEngine extends ChangeNotifier {
   Future<void> playSound(String? soundId, {double gainDb = 0}) async {
     final s = store.sound(soundId);
     if (s == null) return;
+    _fxPlayers ??= List.generate(3, (_) => _audioOnlyPlayer());
     final f = _fx[_fxNext];
     _fxNext = (_fxNext + 1) % _fx.length;
-    final vol = (pow(fxVolume, 2) * 100 * pow(10, gainDb / 20)).clamp(0, 200).toDouble();
-    await f.setVolume(vol);
+    await f.setVolume(mpvVolumeFor(fxVolume, gainDb: gainDb));
     await f.open(mk.Media(s.path));
     try {
       final d = await f.stream.duration.firstWhere((d) => d > Duration.zero).timeout(const Duration(seconds: 3));
@@ -403,23 +435,36 @@ class PartyEngine extends ChangeNotifier {
       _outgoing.remove(old);
       return old;
     });
+    final token = ++d.token;
+    // Поки mpv готувався, сет могли зупинити чи перейти далі.
+    bool stale() {
+      if (d.token == token) return false;
+      if (!d.active) d.p.stop();
+      return true;
+    }
+
     d
       ..active = true
       ..block = b
       ..song = song
-      ..gain = pow(10, b.gainDb / 20).toDouble()
+      ..gain = dbToAmplitude(b.gainDb)
       ..fade = fadeIn > 0 ? 0 : 1
       ..lastPosMs = b.cueInMs
       ..firedCues.clear();
     if (fadeIn > 0) d.ramp(1, fadeIn, _clock);
     _applyDeckVolume(d);
+    // Після утримання, яке пропустили чи перестрибнули, на деці лишався б A–B цикл.
+    await _clearLoop(d);
+    if (stale()) return d;
     await d.p.open(mk.Media(AppPaths.song(song.fileName)), play: false);
+    if (stale()) return d;
     if (b.cueInMs > 0) {
       try {
         await d.p.stream.duration.firstWhere((x) => x > Duration.zero).timeout(const Duration(seconds: 5));
         await d.p.seek(Duration(milliseconds: b.cueInMs));
       } catch (_) {}
     }
+    if (stale()) return d;
     if (!paused) await d.p.play();
     AppLog.i('party', '▶ ${song.title} (дека ${d.name})');
     return d;
@@ -528,7 +573,8 @@ class PartyEngine extends ChangeNotifier {
     d.active = false;
     d.block = null;
     d.song = null;
-    d.p.stop();
+    d.token++;
+    if (d.created) d.p.stop();
   }
 
   void _finishSet() {
@@ -538,7 +584,9 @@ class PartyEngine extends ChangeNotifier {
       _fadeOutAndStop(d, 1500);
     }
     index = set?.blocks.length ?? -1;
+    final run = _run;
     Future<void>.delayed(const Duration(milliseconds: 1700), () {
+      if (run != _run) return; // сет уже запустили знову
       _ticker?.cancel();
       _ticker = null;
       phase = PartyPhase.finished;
@@ -548,8 +596,10 @@ class PartyEngine extends ChangeNotifier {
   }
 
   void _applyDeckVolume(_Deck d) {
-    final v = pow(musicVolume, 2) * 100 * d.gain * d.fade * _duck;
-    d.p.setVolume(v.clamp(0, 200).toDouble());
+    final v = mpvVolumeFor(musicVolume, factor: d.gain * d.fade * _duck);
+    if (v == d.lastVolume) return;
+    d.lastVolume = v;
+    d.p.setVolume(v);
   }
 
   // ---------------- Годинник ----------------
@@ -604,7 +654,7 @@ class PartyEngine extends ChangeNotifier {
   void dispose() {
     _ticker?.cancel();
     for (final d in _decks) {
-      d.p.dispose();
+      if (d.created) d.p.dispose();
     }
     for (final f in _fx) {
       f.dispose();

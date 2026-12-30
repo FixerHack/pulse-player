@@ -891,7 +891,7 @@ class _Slider extends StatelessWidget {
     return Row(
       children: [
         SizedBox(width: 90, child: Text(label, style: TextStyle(color: c.text2, fontSize: 13))),
-        Expanded(child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged)),
+        Expanded(child: OwnNode(child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged))),
         SizedBox(
           width: 76,
           child: Text(format(value), textAlign: TextAlign.right, style: TextStyle(color: c.text, fontSize: 12.5)),

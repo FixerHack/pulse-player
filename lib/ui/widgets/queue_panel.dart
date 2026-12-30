@@ -112,11 +112,14 @@ class QueuePanel extends StatelessWidget {
                           onReorderItem: (a, b) {
                             p.moveInQueue(start + a, start + b);
                           },
-                          itemBuilder: (context, i) => ReorderableDragStartListener(
-                            key: ValueKey('q${start + i}_${p.queue[start + i]}'),
-                            index: i,
-                            child: _QueueRow(index: start + i),
-                          ),
+                          itemBuilder: (context, i) {
+                            final key = ValueKey('q${start + i}_${p.queue[start + i]}');
+                            final row = _QueueRow(index: start + i);
+                            // Телефон: перетягування — довгим натисканням, інакше список не прокрутити.
+                            return isCompact(context)
+                                ? ReorderableDelayedDragStartListener(key: key, index: i, child: row)
+                                : ReorderableDragStartListener(key: key, index: i, child: row);
+                          },
                         ),
                 ),
               ],
@@ -147,12 +150,13 @@ class _QueueRow extends StatelessWidget {
     final p = app.player;
     final s = app.library.byId[p.queue[index]];
     if (s == null) return const SizedBox(height: 56);
+    final compact = isCompact(context);
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: current ? 8 : 0),
       child: HoverBox(
-        onDoubleTap: () => p.jumpTo(index),
+        onDoubleTap: compact ? null : () => p.jumpTo(index),
         // На телефоні подвійний тап незручний — вистачає одного.
-        onTap: isCompact(context) ? () => p.jumpTo(index) : null,
+        onTap: compact ? () => p.jumpTo(index) : null,
         onSecondaryTapDown: (d) =>
             showTrackMenu(context, d.globalPosition, [s], queueIndex: current ? null : index),
         builder: (context, hover) => SizedBox(
@@ -188,18 +192,19 @@ class _QueueRow extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (hover && !current)
-                  IconBtn(
-                    Icons.close_rounded,
-                    size: 16,
-                    box: 28,
-                    tooltip: 'Прибрати',
-                    onTap: () => p.removeFromQueue(index),
-                  )
-                else
+                if (compact || !hover || current)
                   Text(
                     s.durationMs > 0 ? formatMs(s.durationMs) : '',
                     style: TextStyle(fontSize: 12, color: c.text3),
+                  ),
+                // На телефоні наведення немає — кнопка видна завжди.
+                if ((compact || hover) && !current)
+                  IconBtn(
+                    Icons.close_rounded,
+                    size: compact ? 18 : 16,
+                    box: compact ? 40 : 28,
+                    tooltip: compact ? null : 'Прибрати',
+                    onTap: () => p.removeFromQueue(index),
                   ),
               ],
             ),

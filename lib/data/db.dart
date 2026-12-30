@@ -112,8 +112,15 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(smartPlaylists);
         await m.createTable(playHistory);
       }
+      if (from < 3) await m.addColumn(tracks, tracks.modifiedAt);
     },
     beforeOpen: (details) async {
+      // Версія 0.4.2 позначала стару базу третьою версією, не додавши цієї колонки,
+      // тож onUpgrade її минав, а всі правки треків падали.
+      final cols = await customSelect('PRAGMA table_info(tracks)').get();
+      if (!cols.any((c) => c.read<String>('name') == 'modified_at')) {
+        await createMigrator().addColumn(tracks, tracks.modifiedAt);
+      }
       await customStatement('PRAGMA foreign_keys = ON');
     },
   );

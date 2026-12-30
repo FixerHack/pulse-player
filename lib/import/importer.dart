@@ -93,7 +93,9 @@ Future<_Probe> _probe(String path) async {
     album = m.album;
     albumArtist = m.albumArtist;
     genre = m.genres.isNotEmpty ? m.genres.first : null;
-    year = m.year?.year;
+    // Порожній тег року читається як 0.
+    final y = m.year?.year ?? 0;
+    year = y > 0 ? y : null;
     trackNo = m.trackNumber;
     discNo = m.discNumber;
     durationMs = m.duration?.inMilliseconds;

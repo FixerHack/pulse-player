@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../analysis/dsp.dart';
 import '../core/paths.dart';
+import '../core/platform.dart';
 import '../data/backup.dart';
 import '../data/db.dart';
 import '../data/library.dart';
@@ -26,10 +27,11 @@ class _DialogFrame extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.c;
     return Dialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: isCompact(context) ? 16 : 40, vertical: 24),
       child: SizedBox(
         width: width,
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: EdgeInsets.all(isCompact(context) ? 18 : 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -222,6 +224,14 @@ class _EditSongDialogState extends State<_EditSongDialog> {
   late final discNo = TextEditingController(text: widget.song.discNo?.toString() ?? '');
   late String? coverFile = widget.song.coverFile;
 
+  @override
+  void dispose() {
+    for (final c in [title, artist, album, albumArtist, genre, year, trackNo, discNo]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   Future<void> _save() async {
     if (title.text.trim().isEmpty) return;
     await app.library.editSong(
@@ -254,6 +264,7 @@ class _EditSongDialogState extends State<_EditSongDialog> {
   @override
   Widget build(BuildContext context) {
     final c = context.c;
+    final compact = isCompact(context);
     return _DialogFrame(
       title: 'Редагувати трек',
       width: 560,
@@ -262,12 +273,15 @@ class _EditSongDialogState extends State<_EditSongDialog> {
         PillButton(label: 'Зберегти', primary: true, onTap: _save),
       ],
       child: SingleChildScrollView(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        // Телефон: обкладинка над полями, інакше на них лишається пів екрана.
+        child: Flex(
+          direction: compact ? Axis.vertical : Axis.horizontal,
+          mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+          crossAxisAlignment: compact ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
             Column(
               children: [
-                Cover(coverFile, size: 140, radius: 10, seed: widget.song.id),
+                Cover(coverFile, size: compact ? 110 : 140, radius: 10, seed: widget.song.id),
                 const SizedBox(height: 10),
                 PillButton(
                   label: 'Змінити',
@@ -279,11 +293,12 @@ class _EditSongDialogState extends State<_EditSongDialog> {
                 ),
               ],
             ),
-            const SizedBox(width: 20),
-            Expanded(
+            const SizedBox(width: 20, height: 16),
+            Flexible(
+              fit: compact ? FlexFit.loose : FlexFit.tight,
               child: Column(
                 children: [
-                  _field('Назва', title, autofocus: true),
+                  _field('Назва', title, autofocus: !compact),
                   const SizedBox(height: 10),
                   _field('Виконавець', artist),
                   const SizedBox(height: 10),
@@ -344,49 +359,51 @@ Future<void> bulkEditDialog(BuildContext context, List<int> ids) async {
         PillButton(label: 'Скасувати', onTap: () => Navigator.pop(ctx, false)),
         PillButton(label: 'Зберегти', primary: true, onTap: () => Navigator.pop(ctx, true)),
       ],
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            'Заповніть лише ті поля, які треба змінити.',
-            style: TextStyle(color: ctx.c.text2, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: artist,
-            decoration: const InputDecoration(labelText: 'Виконавець'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: album,
-            decoration: const InputDecoration(labelText: 'Альбом'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: albumArtist,
-            decoration: const InputDecoration(labelText: 'Виконавець альбому'),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: genre,
-                  decoration: const InputDecoration(labelText: 'Жанр'),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Заповніть лише ті поля, які треба змінити.',
+              style: TextStyle(color: ctx.c.text2, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: artist,
+              decoration: const InputDecoration(labelText: 'Виконавець'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: album,
+              decoration: const InputDecoration(labelText: 'Альбом'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: albumArtist,
+              decoration: const InputDecoration(labelText: 'Виконавець альбому'),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    controller: genre,
+                    decoration: const InputDecoration(labelText: 'Жанр'),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: year,
-                  decoration: const InputDecoration(labelText: 'Рік'),
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: year,
+                    decoration: const InputDecoration(labelText: 'Рік'),
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ],
+              ],
+            ),
+          ],
+        ),
       ),
     ),
   );

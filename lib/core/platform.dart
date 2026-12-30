@@ -1,11 +1,17 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'package:path/path.dart' as p;
+
 import 'log.dart';
+import 'proc.dart';
 import 'paths.dart';
+
+/// Версія застосунку (та сама, що в pubspec.yaml — перевіряє тест).
+const appVersion = '0.6.4';
 
 bool get isDesktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 bool get isAndroid => Platform.isAndroid;
@@ -107,23 +113,72 @@ class Tools {
       if (!await ensureAndroid()) {
         throw ToolsException('Завантажувач не готовий: ${androidError ?? 'невідома помилка'}');
       }
-      return (_python!, [_ytdlp!, '--no-cache-dir', ..._jsArgs, ...args], {..._env, ..._utf8Env});
+      // Кеш обов'язковий: розбір скрипта програвача YouTube у QuickJS на телефоні триває
+      // десятки секунд, а з кешем робиться раз на кожну версію програвача.
+      final cache = p.join(AppPaths.root.path, 'yt-dlp-cache');
+      return (_python!, [_ytdlp!, '--cache-dir', cache, ..._jsArgs, ...args], {..._env, ..._utf8Env});
     }
     return (AppPaths.ytDlp(), [..._jsArgs, ...args], _utf8Env);
   }
 
-  static String _short(List<String> args) => args.map((a) => a.contains(' ') ? '"$a"' : a).join(' ');
+  /// Скільки yt-dlp зараз працює і чи триває оновлення (Android).
+  static int _ytDlpUsers = 0;
+  static Completer<void>? _ytDlpIdle;
+  static Future<void>? _ytDlpUpdate;
 
-  static Future<Process> startYtDlp(List<String> args) async {
-    final (exe, a, env) = await _cmd(args);
-    AppLog.i('yt-dlp', '> yt-dlp ${_short(args)}');
-    return Process.start(exe, a, environment: env);
+  /// На Android yt-dlp — один zip-файл, з якого Python довантажує модулі на ходу. Якщо підмінити
+  /// його під час роботи, запущений yt-dlp падає, тож оновлення й робота чекають одне на одного.
+  static Future<void> _enter() async {
+    if (_ytDlpUpdate case final u?) {
+      await u.timeout(const Duration(seconds: 90), onTimeout: () {}).catchError((_) {});
+    }
+    _ytDlpUsers++;
   }
 
-  static Future<ProcessResult> runYtDlp(List<String> args) async {
+  static void _leave() {
+    if (--_ytDlpUsers > 0) return;
+    _ytDlpIdle?.complete();
+    _ytDlpIdle = null;
+  }
+
+  static String _short(List<String> args) => args.map((a) => a.contains(' ') ? '"$a"' : a).join(' ');
+
+  /// Запуск із построковим виводом. Рядки прогресу ([P]…) приходять не частіше 5 разів на секунду.
+  static Future<BgProcess> startYtDlp(
+    List<String> args, {
+    required void Function(String) onStdout,
+    required void Function(String) onStderr,
+  }) async {
     final (exe, a, env) = await _cmd(args);
+    await _enter();
     AppLog.i('yt-dlp', '> yt-dlp ${_short(args)}');
-    final r = await Process.run(exe, a, environment: env, stdoutEncoding: utf8, stderrEncoding: utf8);
+    try {
+      final proc = await BgProcess.start(
+        exe,
+        a,
+        environment: env,
+        onStdout: onStdout,
+        onStderr: onStderr,
+        coalescePrefix: '[P]',
+      );
+      unawaited(proc.exitCode.whenComplete(_leave));
+      return proc;
+    } catch (_) {
+      _leave();
+      rethrow;
+    }
+  }
+
+  static Future<ProcessResult> runYtDlp(List<String> args, {Duration? timeout}) async {
+    final (exe, a, env) = await _cmd(args);
+    await _enter();
+    AppLog.i('yt-dlp', '> yt-dlp ${_short(args)}');
+    final ProcessResult r;
+    try {
+      r = await runBg(exe, a, environment: env, timeout: timeout);
+    } finally {
+      _leave();
+    }
     final err = '${r.stderr}'.trim();
     if (r.exitCode != 0) {
       AppLog.e('yt-dlp', 'Код ${r.exitCode}: $err');
@@ -133,23 +188,28 @@ class Tools {
     return r;
   }
 
-  static Future<Process> startFfmpeg(List<String> args) async {
+  /// Програма й змінні середовища ffmpeg (запускає його ізолят аналізатора).
+  static Future<(String, Map<String, String>?)> ffmpegCommand() async {
     if (isAndroid) {
       if (!await ensureAndroid() || !hasFfmpeg) throw const ToolsException('ffmpeg недоступний');
-      return Process.start(_ffmpeg!, args, environment: _env);
+      return (_ffmpeg!, _env);
     }
-    return Process.start(AppPaths.ffmpeg(), args);
+    return (AppPaths.ffmpeg(), null);
   }
 
   /// Оновлення yt-dlp (на Android — через youtubedl-android).
   static Future<void> updateYtDlp() async {
     if (isAndroid) {
       if (!await ensureAndroid()) return;
-      final r = await _ch.invokeMethod<String>('updateYtDlp');
-      AppLog.i('tools', 'Оновлення yt-dlp: $r');
-      return;
+      while (_ytDlpUsers > 0) {
+        await (_ytDlpIdle ??= Completer<void>()).future;
+      }
+      return _ytDlpUpdate ??= () async {
+        final r = await _ch.invokeMethod<String>('updateYtDlp');
+        AppLog.i('tools', 'Оновлення yt-dlp: $r');
+      }().whenComplete(() => _ytDlpUpdate = null);
     }
-    final r = await Process.run(AppPaths.ytDlp(), ['-U'], stdoutEncoding: utf8, stderrEncoding: utf8);
+    final r = await runBg(AppPaths.ytDlp(), ['-U']);
     AppLog.i('tools', 'yt-dlp -U: ${'${r.stdout}'.trim()} ${'${r.stderr}'.trim()}');
   }
 
